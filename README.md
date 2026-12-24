@@ -2,6 +2,12 @@
 
 # Unofficial KEGG MCP Server
 
+## Running this fork
+
+Use Node.js 26 or later. Run `npm ci`, then `npm test` to build and run the offline MCP suite. Start the server with `npm start` over stdio.
+
+The [KEGG REST API](https://www.kegg.jp/kegg/rest/) is restricted to academic use by academic users. Check the access terms before making live calls. Each server process spaces calls by at least 350 ms. Coordinate usage across processes. Repeated link sources map to arrays of targets. Single targets remain strings. Use an organism-specific pathway ID for gene lookups.
+
 A Model Context Protocol (MCP) server that provides comprehensive access to the KEGG (Kyoto Encyclopedia of Genes and Genomes) database through its REST API.
 
 **Developed by [Augmented Nature](https://augmentednature.ai)**
@@ -95,10 +101,6 @@ This MCP server enables seamless integration with KEGG's extensive biological da
 - `kegg://pathway/{pathway_id}`: Pathway information
 - `kegg://gene/{org}:{gene_id}`: Gene details
 - `kegg://compound/{compound_id}`: Compound information
-- `kegg://reaction/{reaction_id}`: Reaction details
-- `kegg://disease/{disease_id}`: Disease information
-- `kegg://drug/{drug_id}`: Drug information
-- `kegg://organism/{org_code}`: Organism details
 - `kegg://search/{database}/{query}`: Search results
 
 ## Installation

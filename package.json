@@ -16,7 +16,8 @@
     "watch": "tsc --watch",
     "inspector": "npx @modelcontextprotocol/inspector build/index.js",
     "dev": "tsc --watch",
-    "start": "node build/index.js"
+    "start": "node build/index.js",
+    "test": "npm run build && node --test"
   },
   "keywords": [
     "mcp",
@@ -33,14 +34,14 @@
   "author": "MCP KEGG Server",
   "license": "MIT",
   "dependencies": {
-    "@modelcontextprotocol/sdk": "0.6.0",
-    "axios": "^1.10.0"
+    "@modelcontextprotocol/sdk": "^1.32.3",
+    "axios": "^1.23.0"
   },
   "devDependencies": {
-    "@types/node": "^20.11.24",
-    "typescript": "^5.3.3"
+    "@types/node": "^26.6.12",
+    "typescript": "^7.1.2"
   },
   "engines": {
-    "node": ">=18.0.0"
+    "node": ">=26.0.0"
   }
 }

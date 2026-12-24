@@ -1,7 +1,9 @@
 #!/usr/bin/env node
+import { AjvJsonSchemaValidator } from '@modelcontextprotocol/sdk/validation/ajv';
 import { Server } from '@modelcontextprotocol/sdk/server/index.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import {
+  type Tool,
   CallToolRequestSchema,
   ErrorCode,
   ListResourcesRequestSchema,
@@ -12,130 +14,128 @@ import {
 } from '@modelcontextprotocol/sdk/types.js';
 import axios, { AxiosInstance } from 'axios';
 
-// KEGG API interfaces
-interface KEGGListResult {
-  [key: string]: string;
+type KEGGListResult = Record<string, string | string[]>;
+
+function append(result: KEGGListResult, key: string, value: string) {
+  const previous = result[key];
+  if (previous === undefined) result[key] = value;
+  else if (Array.isArray(previous)) previous.push(value);
+  else result[key] = [previous, value];
 }
 
-interface KEGGSearchResult {
-  [key: string]: string;
+function countRows(entries: KEGGListResult) {
+  return Object.values(entries).reduce(
+    (total, value) => total + (Array.isArray(value) ? value.length : 1),
+    0,
+  );
 }
 
-interface KEGGPathwayInfo {
-  entry: string;
-  name: string;
-  description?: string;
-  class?: string;
-  pathway_map?: string;
-  module?: string[];
-  disease?: string[];
-  drug?: string[];
-  dblinks?: { [key: string]: string[] };
-  organism?: string;
-  gene?: { [key: string]: string };
-  compound?: { [key: string]: string };
-  reference?: Array<{
-    pmid?: string;
-    authors?: string;
-    title?: string;
-    journal?: string;
-  }>;
+function sourceId(database: string, id: string) {
+  if (id.includes(':')) return id;
+  const prefixes: Record<string, string> = {
+    pathway: 'path',
+    compound: 'cpd',
+    reaction: 'rn',
+    drug: 'dr',
+    enzyme: 'ec',
+    disease: 'ds',
+    glycan: 'gl',
+    module: 'md',
+    brite: 'br',
+  };
+  return `${prefixes[database] ?? database}:${id}`;
 }
 
-interface KEGGGeneInfo {
-  entry: string;
-  name: string;
-  definition?: string;
-  orthology?: { [key: string]: string };
-  organism?: string;
-  pathway?: { [key: string]: string };
-  brite?: { [key: string]: string };
-  position?: string;
-  motif?: { [key: string]: string[] };
-  dblinks?: { [key: string]: string[] };
-  aaseq?: string;
-  ntseq?: string;
-}
-
-interface KEGGCompoundInfo {
-  entry: string;
-  name: string[];
-  formula?: string;
-  exact_mass?: number;
-  mol_weight?: number;
-  remark?: string;
-  reaction?: { [key: string]: string };
-  pathway?: { [key: string]: string };
-  enzyme?: { [key: string]: string };
-  brite?: { [key: string]: string };
-  dblinks?: { [key: string]: string[] };
-}
-
-// Type guards and validation functions
 const isValidSearchArgs = (
-  args: any
-): args is { query: string; organism_code?: string; max_results?: number; search_type?: string } => {
+  args: any,
+): args is {
+  query: string;
+  organism_code?: string;
+  max_results?: number;
+  search_type?: string;
+} => {
   return (
     typeof args === 'object' &&
     args !== null &&
     typeof args.query === 'string' &&
     args.query.length > 0 &&
-    (args.organism_code === undefined || typeof args.organism_code === 'string') &&
-    (args.max_results === undefined || (typeof args.max_results === 'number' && args.max_results > 0 && args.max_results <= 1000)) &&
+    (args.organism_code === undefined ||
+      typeof args.organism_code === 'string') &&
+    (args.max_results === undefined ||
+      (typeof args.max_results === 'number' &&
+        args.max_results > 0 &&
+        args.max_results <= 1000)) &&
     (args.search_type === undefined || typeof args.search_type === 'string')
   );
 };
 
 const isValidPathwayInfoArgs = (
-  args: any
+  args: any,
 ): args is { pathway_id: string; format?: string } => {
   return (
     typeof args === 'object' &&
     args !== null &&
     typeof args.pathway_id === 'string' &&
     args.pathway_id.length > 0 &&
-    (args.format === undefined || ['json', 'kgml', 'image', 'conf', 'aaseq', 'ntseq'].includes(args.format))
+    (args.format === undefined ||
+      ['json', 'kgml', 'image', 'conf', 'aaseq', 'ntseq'].includes(args.format))
   );
 };
 
 const isValidOrganismArgs = (
-  args: any
+  args: any,
 ): args is { organism_code?: string; limit?: number } => {
   return (
     typeof args === 'object' &&
     args !== null &&
-    (args.organism_code === undefined || typeof args.organism_code === 'string') &&
-    (args.limit === undefined || (typeof args.limit === 'number' && args.limit > 0 && args.limit <= 1000))
+    (args.organism_code === undefined ||
+      typeof args.organism_code === 'string') &&
+    (args.limit === undefined ||
+      (typeof args.limit === 'number' && args.limit > 0 && args.limit <= 1000))
   );
 };
 
 const isValidPathwayArgs = (
-  args: any
-): args is { pathway_id?: string; organism_code?: string; include_genes?: boolean; include_compounds?: boolean } => {
+  args: any,
+): args is {
+  pathway_id: string;
+  organism_code?: string;
+  include_genes?: boolean;
+  include_compounds?: boolean;
+} => {
   return (
     typeof args === 'object' &&
     args !== null &&
-    (args.pathway_id === undefined || typeof args.pathway_id === 'string') &&
-    (args.organism_code === undefined || typeof args.organism_code === 'string') &&
-    (args.include_genes === undefined || typeof args.include_genes === 'boolean') &&
-    (args.include_compounds === undefined || typeof args.include_compounds === 'boolean')
+    typeof args.pathway_id === 'string' &&
+    (args.organism_code === undefined ||
+      typeof args.organism_code === 'string') &&
+    (args.include_genes === undefined ||
+      typeof args.include_genes === 'boolean') &&
+    (args.include_compounds === undefined ||
+      typeof args.include_compounds === 'boolean')
   );
 };
 
 const isValidGeneArgs = (
-  args: any
-): args is { gene_id?: string; organism_code?: string; include_sequences?: boolean } => {
+  args: any,
+): args is {
+  gene_id?: string;
+  organism_code?: string;
+  include_sequences?: boolean;
+} => {
   return (
     typeof args === 'object' &&
     args !== null &&
     (args.gene_id === undefined || typeof args.gene_id === 'string') &&
-    (args.organism_code === undefined || typeof args.organism_code === 'string') &&
-    (args.include_sequences === undefined || typeof args.include_sequences === 'boolean')
+    (args.organism_code === undefined ||
+      typeof args.organism_code === 'string') &&
+    (args.include_sequences === undefined ||
+      typeof args.include_sequences === 'boolean')
   );
 };
 
 const isValidBatchArgs = (
-  args: any
+  args: any,
 ): args is { entry_ids: string[]; operation?: string } => {
   return (
     typeof args === 'object' &&
@@ -143,21 +143,28 @@ const isValidBatchArgs = (
     Array.isArray(args.entry_ids) &&
     args.entry_ids.length > 0 &&
     args.entry_ids.length <= 100 &&
-    args.entry_ids.every((id: any) => typeof id === 'string' && id.length > 0) &&
-    (args.operation === undefined || ['info', 'sequence', 'pathway', 'link'].includes(args.operation))
+    args.entry_ids.every(
+      (id: any) => typeof id === 'string' && id.length > 0,
+    ) &&
+    (args.operation === undefined ||
+      ['info', 'sequence', 'pathway', 'link'].includes(args.operation))
   );
 };
 
 const isValidBriteSearchArgs = (
-  args: any
+  args: any,
 ): args is { query: string; hierarchy_type?: string; max_results?: number } => {
   return (
     typeof args === 'object' &&
     args !== null &&
     typeof args.query === 'string' &&
     args.query.length > 0 &&
-    (args.hierarchy_type === undefined || ['br', 'ko', 'jp'].includes(args.hierarchy_type)) &&
-    (args.max_results === undefined || (typeof args.max_results === 'number' && args.max_results > 0 && args.max_results <= 1000))
+    (args.hierarchy_type === undefined ||
+      ['br', 'ko', 'jp'].includes(args.hierarchy_type)) &&
+    (args.max_results === undefined ||
+      (typeof args.max_results === 'number' &&
+        args.max_results > 0 &&
+        args.max_results <= 1000))
   );
 };
 
@@ -176,7 +183,7 @@ class KEGGServer {
           resources: {},
           tools: {},
         },
-      }
+      },
     );
 
     // Initialize KEGG REST API client
@@ -185,10 +192,29 @@ class KEGGServer {
       timeout: 30000,
       headers: {
         'User-Agent': 'KEGG-MCP-Server/1.0.0',
-        'Accept': 'text/plain',
+        Accept: 'text/plain',
       },
     });
 
+    // KEGG permits at most three calls per second, including concurrent tools.
+    let slot = Promise.resolve();
+    this.apiClient.interceptors.request.use(async (config) => {
+      const ready = slot;
+      slot = ready.then(
+        () => new Promise<void>((resolve) => setTimeout(resolve, 350)),
+      );
+      await ready;
+      return config;
+    });
+    this.apiClient.interceptors.response.use((response) => {
+      if (
+        typeof response.data === 'string' &&
+        /^\s*<(?:html|!doctype html)/i.test(response.data)
+      ) {
+        throw new Error('Unexpected HTML from KEGG');
+      }
+      return response;
+    });
     this.setupResourceHandlers();
     this.setupToolHandlers();
 
@@ -202,81 +228,73 @@ class KEGGServer {
 
   // Utility methods for parsing KEGG data
   private parseKEGGEntry(data: string): any {
-    const lines = data.split('\n');
-    const result: any = {};
-
-    for (const line of lines) {
-      if (line.startsWith('ENTRY')) {
-        const parts = line.split(/\s+/);
-        result.entry = parts[1];
-        result.type = parts[2];
-      } else if (line.startsWith('NAME')) {
-        result.name = line.substring(12).trim();
-      } else if (line.startsWith('DEFINITION')) {
-        result.definition = line.substring(12).trim();
-      } else if (line.startsWith('FORMULA')) {
-        result.formula = line.substring(12).trim();
-      } else if (line.startsWith('PATHWAY')) {
-        if (!result.pathway) result.pathway = {};
-        const match = line.match(/PATHWAY\s+(\S+)\s+(.+)/);
-        if (match) {
-          result.pathway[match[1]] = match[2];
+    if (typeof data !== 'string' || !data.startsWith('ENTRY'))
+      throw new Error('Invalid KEGG entry');
+    const result: Record<string, any> = {};
+    let field = '';
+    for (const line of data.split(/\r?\n/)) {
+      if (line.startsWith('///')) break;
+      const label = line.slice(0, 12).trim();
+      if (label) field = label.toLowerCase();
+      const value = line.slice(12).trim();
+      if (!value) continue;
+      if (field === 'entry') {
+        const [first, second, third] = value.split(/\s+/);
+        result.entry = first === 'EC' ? `ec:${second}` : first;
+        result.type = first === 'EC' ? (third ?? 'Enzyme') : second;
+      } else if (['name', 'definition', 'formula'].includes(field)) {
+        result[field] = [result[field], value].filter(Boolean).join(' ');
+      } else if (
+        field === 'reaction' &&
+        /^(compound|glycan)$/i.test(result.type)
+      ) {
+        (result.reaction ??= []).push(...value.split(/\s+/));
+      } else if (field === 'reaction' && /^enzyme$/i.test(result.type)) {
+        (result.reaction ??= []).push(value);
+      } else if (
+        [
+          'pathway',
+          'gene',
+          'compound',
+          'reaction',
+          'orthology',
+          'dblinks',
+        ].includes(field)
+      ) {
+        const [id, ...parts] = value.split(/\s+/);
+        const target = (result[field] ??= Object.create(null));
+        if (field === 'dblinks') {
+          (target[id.replace(/:$/, '')] ??= []).push(...parts);
+        } else {
+          append(target, id, parts.join(' '));
         }
-      } else if (line.startsWith('GENE')) {
-        if (!result.gene) result.gene = {};
-        const match = line.match(/GENE\s+(\S+)\s+(.+)/);
-        if (match) {
-          result.gene[match[1]] = match[2];
-        }
-      } else if (line.startsWith('COMPOUND')) {
-        if (!result.compound) result.compound = {};
-        const match = line.match(/COMPOUND\s+(\S+)\s+(.+)/);
-        if (match) {
-          result.compound[match[1]] = match[2];
-        }
-      } else if (line.startsWith('REACTION')) {
-        if (!result.reaction) result.reaction = {};
-        const match = line.match(/REACTION\s+(\S+)\s+(.+)/);
-        if (match) {
-          result.reaction[match[1]] = match[2];
-        }
-      } else if (line.startsWith('ORTHOLOGY')) {
-        if (!result.orthology) result.orthology = {};
-        const match = line.match(/ORTHOLOGY\s+(\S+)\s+(.+)/);
-        if (match) {
-          result.orthology[match[1]] = match[2];
-        }
-      } else if (line.startsWith('DBLINKS')) {
-        if (!result.dblinks) result.dblinks = {};
-        const match = line.match(/DBLINKS\s+(\S+):\s+(.+)/);
-        if (match) {
-          result.dblinks[match[1]] = match[2].split(/\s+/);
-        }
-      } else if (line.startsWith('///')) {
-        break;
+      } else if (field && !['aaseq', 'ntseq'].includes(field)) {
+        // Preserve fields without a dedicated parser, including continuation lines.
+        const extra = (result.fields ??= Object.create(null));
+        (extra[field] ??= []).push(value);
       }
     }
-
+    if (!result.entry) throw new Error('Missing KEGG entry identifier');
     return result;
   }
 
   private parseKEGGList(data: string): KEGGListResult {
-    const result: KEGGListResult = {};
-    const lines = data.split('\n').filter(line => line.trim());
-
-    for (const line of lines) {
-      const tabIndex = line.indexOf('\t');
-      if (tabIndex > 0) {
-        const id = line.substring(0, tabIndex);
-        const name = line.substring(tabIndex + 1);
-        result[id] = name;
-      }
+    if (typeof data !== 'string') throw new Error('Invalid KEGG list');
+    const result: KEGGListResult = Object.create(null);
+    for (const line of data.split(/\r?\n/)) {
+      if (!line.trim()) continue;
+      const tab = line.indexOf('\t');
+      if (tab <= 0 || !line.slice(tab + 1).trim())
+        throw new Error('Invalid KEGG list row');
+      append(result, line.slice(0, tab), line.slice(tab + 1));
     }
-
     return result;
   }
 
   private setupResourceHandlers() {
+    this.server.setRequestHandler(ListResourcesRequestSchema, async () => ({
+      resources: [],
+    }));
     // List available resource templates
     this.server.setRequestHandler(
       ListResourceTemplatesRequestSchema,
@@ -286,43 +304,22 @@ class KEGGServer {
             uriTemplate: 'kegg://pathway/{pathway_id}',
             name: 'KEGG pathway information',
             mimeType: 'application/json',
-            description: 'Complete pathway information including genes, compounds, and reactions',
+            description:
+              'Complete pathway information including genes, compounds, and reactions',
           },
           {
             uriTemplate: 'kegg://gene/{org}:{gene_id}',
             name: 'KEGG gene entry',
             mimeType: 'application/json',
-            description: 'Gene information including sequences, pathways, and orthology',
+            description:
+              'Gene information including sequences, pathways, and orthology',
           },
           {
             uriTemplate: 'kegg://compound/{compound_id}',
             name: 'KEGG compound entry',
             mimeType: 'application/json',
-            description: 'Chemical compound information including structure and reactions',
-          },
-          {
-            uriTemplate: 'kegg://reaction/{reaction_id}',
-            name: 'KEGG reaction entry',
-            mimeType: 'application/json',
-            description: 'Biochemical reaction information including equation and enzymes',
-          },
-          {
-            uriTemplate: 'kegg://disease/{disease_id}',
-            name: 'KEGG disease entry',
-            mimeType: 'application/json',
-            description: 'Disease information including associated genes and pathways',
-          },
-          {
-            uriTemplate: 'kegg://drug/{drug_id}',
-            name: 'KEGG drug entry',
-            mimeType: 'application/json',
-            description: 'Drug information including targets and interactions',
-          },
-          {
-            uriTemplate: 'kegg://organism/{org_code}',
-            name: 'KEGG organism information',
-            mimeType: 'application/json',
-            description: 'Organism information and statistics',
+            description:
+              'Chemical compound information including structure and reactions',
           },
           {
             uriTemplate: 'kegg://search/{database}/{query}',
@@ -331,7 +328,7 @@ class KEGGServer {
             description: 'Search results for the specified database and query',
           },
         ],
-      })
+      }),
     );
 
     // Handle resource requests
@@ -341,7 +338,7 @@ class KEGGServer {
         const uri = request.params.uri;
 
         // Handle pathway requests
-        const pathwayMatch = uri.match(/^kegg:\/\/pathway\/(.+)$/);
+        const pathwayMatch = uri.match(/^kegg:\/\/pathway\/([\w:.-]+)$/);
         if (pathwayMatch) {
           const pathwayId = pathwayMatch[1];
           try {
@@ -359,13 +356,13 @@ class KEGGServer {
           } catch (error) {
             throw new McpError(
               ErrorCode.InternalError,
-              `Failed to fetch pathway ${pathwayId}: ${error instanceof Error ? error.message : 'Unknown error'}`
+              `Failed to fetch pathway ${pathwayId}: ${error instanceof Error ? error.message : 'Unknown error'}`,
             );
           }
         }
 
         // Handle gene requests
-        const geneMatch = uri.match(/^kegg:\/\/gene\/(.+)$/);
+        const geneMatch = uri.match(/^kegg:\/\/gene\/([\w:.-]+)$/);
         if (geneMatch) {
           const geneId = geneMatch[1];
           try {
@@ -383,13 +380,13 @@ class KEGGServer {
           } catch (error) {
             throw new McpError(
               ErrorCode.InternalError,
-              `Failed to fetch gene ${geneId}: ${error instanceof Error ? error.message : 'Unknown error'}`
+              `Failed to fetch gene ${geneId}: ${error instanceof Error ? error.message : 'Unknown error'}`,
             );
           }
         }
 
         // Handle compound requests
-        const compoundMatch = uri.match(/^kegg:\/\/compound\/(.+)$/);
+        const compoundMatch = uri.match(/^kegg:\/\/compound\/([\w:.-]+)$/);
         if (compoundMatch) {
           const compoundId = compoundMatch[1];
           try {
@@ -407,55 +404,70 @@ class KEGGServer {
           } catch (error) {
             throw new McpError(
               ErrorCode.InternalError,
-              `Failed to fetch compound ${compoundId}: ${error instanceof Error ? error.message : 'Unknown error'}`
+              `Failed to fetch compound ${compoundId}: ${error instanceof Error ? error.message : 'Unknown error'}`,
             );
           }
         }
 
         // Handle search requests
-        const searchMatch = uri.match(/^kegg:\/\/search\/([^\/]+)\/(.+)$/);
+        const searchMatch = uri.match(
+          /^kegg:\/\/search\/([a-zA-Z0-9_-]+)\/(.+)$/,
+        );
         if (searchMatch) {
           const database = searchMatch[1];
           const query = decodeURIComponent(searchMatch[2]);
           try {
-            const response = await this.apiClient.get(`/find/${database}/${encodeURIComponent(query)}`);
+            const response = await this.apiClient.get(
+              `/find/${database}/${encodeURIComponent(query)}`,
+            );
             const results = this.parseKEGGList(response.data);
             return {
               contents: [
                 {
                   uri: request.params.uri,
                   mimeType: 'application/json',
-                  text: JSON.stringify({ search_results: results, query, database }, null, 2),
+                  text: JSON.stringify(
+                    { search_results: results, query, database },
+                    null,
+                    2,
+                  ),
                 },
               ],
             };
           } catch (error) {
             throw new McpError(
               ErrorCode.InternalError,
-              `Failed to search ${database} for ${query}: ${error instanceof Error ? error.message : 'Unknown error'}`
+              `Failed to search ${database} for ${query}: ${error instanceof Error ? error.message : 'Unknown error'}`,
             );
           }
         }
 
         throw new McpError(
           ErrorCode.InvalidRequest,
-          `Invalid URI format: ${uri}`
+          `Invalid URI format: ${uri}`,
         );
-      }
+      },
     );
   }
 
   private setupToolHandlers() {
-    this.server.setRequestHandler(ListToolsRequestSchema, async () => ({
+    const catalog: { tools: Tool[] } = {
       tools: [
         // Database Information & Statistics
         {
           name: 'get_database_info',
-          description: 'Get release information and statistics for any KEGG database',
+          description:
+            'Get release information and statistics for any KEGG database',
           inputSchema: {
-            type: 'object',
+            type: 'object' as const,
+            additionalProperties: false,
             properties: {
-              database: { type: 'string', description: 'Database name (kegg, pathway, brite, module, ko, genes, genome, compound, glycan, reaction, rclass, enzyme, network, variant, disease, drug, dgroup, or organism code)' },
+              database: {
+                type: 'string',
+                pattern: '\\S',
+                description:
+                  'Database name (kegg, pathway, brite, module, ko, genes, genome, compound, glycan, reaction, rclass, enzyme, network, variant, disease, drug, dgroup, or organism code)',
+              },
             },
             required: ['database'],
           },
@@ -464,9 +476,16 @@ class KEGGServer {
           name: 'list_organisms',
           description: 'Get all KEGG organisms with codes and names',
           inputSchema: {
-            type: 'object',
+            type: 'object' as const,
+            additionalProperties: false,
             properties: {
-              limit: { type: 'number', description: 'Maximum number of organisms to return (default: 100)', minimum: 1, maximum: 1000 },
+              limit: {
+                type: 'integer',
+                description:
+                  'Maximum number of organisms to return (default: 100)',
+                minimum: 1,
+                maximum: 1000,
+              },
             },
             required: [],
           },
@@ -477,11 +496,27 @@ class KEGGServer {
           name: 'search_pathways',
           description: 'Search pathways by keywords or pathway names',
           inputSchema: {
-            type: 'object',
+            type: 'object' as const,
+            additionalProperties: false,
             properties: {
-              query: { type: 'string', description: 'Search query (pathway name, keywords, or description)' },
-              organism_code: { type: 'string', description: 'Organism code to filter results (optional, e.g., hsa, mmu, eco)' },
-              max_results: { type: 'number', description: 'Maximum number of results (1-1000, default: 50)', minimum: 1, maximum: 1000 },
+              query: {
+                type: 'string',
+                pattern: '\\S',
+                description:
+                  'Search query (pathway name, keywords, or description)',
+              },
+              organism_code: {
+                type: 'string',
+                pattern: '\\S',
+                description:
+                  'Organism code to filter results (optional, e.g., hsa, mmu, eco)',
+              },
+              max_results: {
+                type: 'integer',
+                description: 'Maximum number of results (1-1000, default: 50)',
+                minimum: 1,
+                maximum: 1000,
+              },
             },
             required: ['query'],
           },
@@ -490,10 +525,20 @@ class KEGGServer {
           name: 'get_pathway_info',
           description: 'Get detailed information for a specific pathway',
           inputSchema: {
-            type: 'object',
+            type: 'object' as const,
+            additionalProperties: false,
             properties: {
-              pathway_id: { type: 'string', description: 'Pathway ID (e.g., map00010, hsa00010, ko00010)' },
-              format: { type: 'string', enum: ['json', 'kgml', 'image', 'conf'], description: 'Output format (default: json)' },
+              pathway_id: {
+                type: 'string',
+                pattern: '\\S',
+                description: 'Pathway ID (e.g., map00010, hsa00010, ko00010)',
+              },
+              format: {
+                type: 'string',
+                pattern: '\\S',
+                enum: ['json', 'kgml', 'image', 'conf'],
+                description: 'Output format (default: json)',
+              },
             },
             required: ['pathway_id'],
           },
@@ -502,9 +547,14 @@ class KEGGServer {
           name: 'get_pathway_genes',
           description: 'Get all genes involved in a specific pathway',
           inputSchema: {
-            type: 'object',
+            type: 'object' as const,
+            additionalProperties: false,
             properties: {
-              pathway_id: { type: 'string', description: 'Pathway ID (e.g., hsa00010, mmu00010)' },
+              pathway_id: {
+                type: 'string',
+                pattern: '^(?:path:)?(?!(?:map|ko|ec|rn)[0-9])[a-z]+[0-9]{5}$',
+                description: 'Pathway ID (e.g., hsa00010, mmu00010)',
+              },
             },
             required: ['pathway_id'],
           },
@@ -515,11 +565,26 @@ class KEGGServer {
           name: 'search_genes',
           description: 'Search genes by name, symbol, or keywords',
           inputSchema: {
-            type: 'object',
+            type: 'object' as const,
+            additionalProperties: false,
             properties: {
-              query: { type: 'string', description: 'Search query (gene name, symbol, or keywords)' },
-              organism_code: { type: 'string', description: 'Organism code to filter results (optional, e.g., hsa, mmu)' },
-              max_results: { type: 'number', description: 'Maximum number of results (1-1000, default: 50)', minimum: 1, maximum: 1000 },
+              query: {
+                type: 'string',
+                pattern: '\\S',
+                description: 'Search query (gene name, symbol, or keywords)',
+              },
+              organism_code: {
+                type: 'string',
+                pattern: '\\S',
+                description:
+                  'Organism code to filter results (optional, e.g., hsa, mmu)',
+              },
+              max_results: {
+                type: 'integer',
+                description: 'Maximum number of results (1-1000, default: 50)',
+                minimum: 1,
+                maximum: 1000,
+              },
             },
             required: ['query'],
           },
@@ -528,10 +593,19 @@ class KEGGServer {
           name: 'get_gene_info',
           description: 'Get detailed information for a specific gene',
           inputSchema: {
-            type: 'object',
+            type: 'object' as const,
+            additionalProperties: false,
             properties: {
-              gene_id: { type: 'string', description: 'Gene ID (e.g., hsa:1956, mmu:11651, eco:b0008)' },
-              include_sequences: { type: 'boolean', description: 'Include amino acid and nucleotide sequences (default: false)' },
+              gene_id: {
+                type: 'string',
+                pattern: '\\S',
+                description: 'Gene ID (e.g., hsa:1956, mmu:11651, eco:b0008)',
+              },
+              include_sequences: {
+                type: 'boolean',
+                description:
+                  'Include amino acid and nucleotide sequences (default: false)',
+              },
             },
             required: ['gene_id'],
           },
@@ -540,13 +614,30 @@ class KEGGServer {
         // Compound Analysis
         {
           name: 'search_compounds',
-          description: 'Search compounds by name, formula, or chemical structure',
+          description:
+            'Search compounds by name, formula, or chemical structure',
           inputSchema: {
-            type: 'object',
+            type: 'object' as const,
+            additionalProperties: false,
             properties: {
-              query: { type: 'string', description: 'Search query (compound name, formula, or identifier)' },
-              search_type: { type: 'string', enum: ['name', 'formula', 'exact_mass', 'mol_weight'], description: 'Type of search (default: name)' },
-              max_results: { type: 'number', description: 'Maximum number of results (1-1000, default: 50)', minimum: 1, maximum: 1000 },
+              query: {
+                type: 'string',
+                pattern: '\\S',
+                description:
+                  'Search query (compound name, formula, or identifier)',
+              },
+              search_type: {
+                type: 'string',
+                pattern: '\\S',
+                enum: ['name', 'formula', 'exact_mass', 'mol_weight'],
+                description: 'Type of search (default: name)',
+              },
+              max_results: {
+                type: 'integer',
+                description: 'Maximum number of results (1-1000, default: 50)',
+                minimum: 1,
+                maximum: 1000,
+              },
             },
             required: ['query'],
           },
@@ -555,9 +646,14 @@ class KEGGServer {
           name: 'get_compound_info',
           description: 'Get detailed information for a specific compound',
           inputSchema: {
-            type: 'object',
+            type: 'object' as const,
+            additionalProperties: false,
             properties: {
-              compound_id: { type: 'string', description: 'Compound ID (e.g., C00002, C00031, cpd:C00002)' },
+              compound_id: {
+                type: 'string',
+                pattern: '\\S',
+                description: 'Compound ID (e.g., C00002, C00031, cpd:C00002)',
+              },
             },
             required: ['compound_id'],
           },
@@ -566,12 +662,24 @@ class KEGGServer {
         // Reaction & Enzyme Analysis
         {
           name: 'search_reactions',
-          description: 'Search biochemical reactions by keywords or reaction components',
+          description:
+            'Search biochemical reactions by keywords or reaction components',
           inputSchema: {
-            type: 'object',
+            type: 'object' as const,
+            additionalProperties: false,
             properties: {
-              query: { type: 'string', description: 'Search query (reaction name, enzyme, or compound)' },
-              max_results: { type: 'number', description: 'Maximum number of results (1-1000, default: 50)', minimum: 1, maximum: 1000 },
+              query: {
+                type: 'string',
+                pattern: '\\S',
+                description:
+                  'Search query (reaction name, enzyme, or compound)',
+              },
+              max_results: {
+                type: 'integer',
+                description: 'Maximum number of results (1-1000, default: 50)',
+                minimum: 1,
+                maximum: 1000,
+              },
             },
             required: ['query'],
           },
@@ -580,9 +688,14 @@ class KEGGServer {
           name: 'get_reaction_info',
           description: 'Get detailed information for a specific reaction',
           inputSchema: {
-            type: 'object',
+            type: 'object' as const,
+            additionalProperties: false,
             properties: {
-              reaction_id: { type: 'string', description: 'Reaction ID (e.g., R00001, R00002)' },
+              reaction_id: {
+                type: 'string',
+                pattern: '\\S',
+                description: 'Reaction ID (e.g., R00001, R00002)',
+              },
             },
             required: ['reaction_id'],
           },
@@ -591,10 +704,20 @@ class KEGGServer {
           name: 'search_enzymes',
           description: 'Search enzymes by EC number or enzyme name',
           inputSchema: {
-            type: 'object',
+            type: 'object' as const,
+            additionalProperties: false,
             properties: {
-              query: { type: 'string', description: 'Search query (EC number or enzyme name)' },
-              max_results: { type: 'number', description: 'Maximum number of results (1-1000, default: 50)', minimum: 1, maximum: 1000 },
+              query: {
+                type: 'string',
+                pattern: '\\S',
+                description: 'Search query (EC number or enzyme name)',
+              },
+              max_results: {
+                type: 'integer',
+                description: 'Maximum number of results (1-1000, default: 50)',
+                minimum: 1,
+                maximum: 1000,
+              },
             },
             required: ['query'],
           },
@@ -603,9 +726,14 @@ class KEGGServer {
           name: 'get_enzyme_info',
           description: 'Get detailed enzyme information by EC number',
           inputSchema: {
-            type: 'object',
+            type: 'object' as const,
+            additionalProperties: false,
             properties: {
-              ec_number: { type: 'string', description: 'EC number (e.g., ec:1.1.1.1)' },
+              ec_number: {
+                type: 'string',
+                pattern: '\\S',
+                description: 'EC number (e.g., ec:1.1.1.1)',
+              },
             },
             required: ['ec_number'],
           },
@@ -616,10 +744,20 @@ class KEGGServer {
           name: 'search_diseases',
           description: 'Search human diseases by name or keywords',
           inputSchema: {
-            type: 'object',
+            type: 'object' as const,
+            additionalProperties: false,
             properties: {
-              query: { type: 'string', description: 'Search query (disease name or keywords)' },
-              max_results: { type: 'number', description: 'Maximum number of results (1-1000, default: 50)', minimum: 1, maximum: 1000 },
+              query: {
+                type: 'string',
+                pattern: '\\S',
+                description: 'Search query (disease name or keywords)',
+              },
+              max_results: {
+                type: 'integer',
+                description: 'Maximum number of results (1-1000, default: 50)',
+                minimum: 1,
+                maximum: 1000,
+              },
             },
             required: ['query'],
           },
@@ -628,9 +766,14 @@ class KEGGServer {
           name: 'get_disease_info',
           description: 'Get detailed information for a specific disease',
           inputSchema: {
-            type: 'object',
+            type: 'object' as const,
+            additionalProperties: false,
             properties: {
-              disease_id: { type: 'string', description: 'Disease ID (e.g., H00001, H00002)' },
+              disease_id: {
+                type: 'string',
+                pattern: '\\S',
+                description: 'Disease ID (e.g., H00001, H00002)',
+              },
             },
             required: ['disease_id'],
           },
@@ -639,10 +782,20 @@ class KEGGServer {
           name: 'search_drugs',
           description: 'Search drugs by name, target, or indication',
           inputSchema: {
-            type: 'object',
+            type: 'object' as const,
+            additionalProperties: false,
             properties: {
-              query: { type: 'string', description: 'Search query (drug name, target, or indication)' },
-              max_results: { type: 'number', description: 'Maximum number of results (1-1000, default: 50)', minimum: 1, maximum: 1000 },
+              query: {
+                type: 'string',
+                pattern: '\\S',
+                description: 'Search query (drug name, target, or indication)',
+              },
+              max_results: {
+                type: 'integer',
+                description: 'Maximum number of results (1-1000, default: 50)',
+                minimum: 1,
+                maximum: 1000,
+              },
             },
             required: ['query'],
           },
@@ -651,9 +804,14 @@ class KEGGServer {
           name: 'get_drug_info',
           description: 'Get detailed information for a specific drug',
           inputSchema: {
-            type: 'object',
+            type: 'object' as const,
+            additionalProperties: false,
             properties: {
-              drug_id: { type: 'string', description: 'Drug ID (e.g., D00001, D00002)' },
+              drug_id: {
+                type: 'string',
+                pattern: '\\S',
+                description: 'Drug ID (e.g., D00001, D00002)',
+              },
             },
             required: ['drug_id'],
           },
@@ -662,9 +820,16 @@ class KEGGServer {
           name: 'get_drug_interactions',
           description: 'Find adverse drug-drug interactions',
           inputSchema: {
-            type: 'object',
+            type: 'object' as const,
+            additionalProperties: false,
             properties: {
-              drug_ids: { type: 'array', items: { type: 'string' }, description: 'Drug IDs to check for interactions (1-10)', minItems: 1, maxItems: 10 },
+              drug_ids: {
+                type: 'array',
+                items: { type: 'string', pattern: '\\S' },
+                description: 'Drug IDs to check for interactions (1-10)',
+                minItems: 1,
+                maxItems: 10,
+              },
             },
             required: ['drug_ids'],
           },
@@ -675,10 +840,20 @@ class KEGGServer {
           name: 'search_modules',
           description: 'Search KEGG modules by name or function',
           inputSchema: {
-            type: 'object',
+            type: 'object' as const,
+            additionalProperties: false,
             properties: {
-              query: { type: 'string', description: 'Search query (module name or function)' },
-              max_results: { type: 'number', description: 'Maximum number of results (1-1000, default: 50)', minimum: 1, maximum: 1000 },
+              query: {
+                type: 'string',
+                pattern: '\\S',
+                description: 'Search query (module name or function)',
+              },
+              max_results: {
+                type: 'integer',
+                description: 'Maximum number of results (1-1000, default: 50)',
+                minimum: 1,
+                maximum: 1000,
+              },
             },
             required: ['query'],
           },
@@ -687,9 +862,14 @@ class KEGGServer {
           name: 'get_module_info',
           description: 'Get detailed information for a specific module',
           inputSchema: {
-            type: 'object',
+            type: 'object' as const,
+            additionalProperties: false,
             properties: {
-              module_id: { type: 'string', description: 'Module ID (e.g., M00001, M00002)' },
+              module_id: {
+                type: 'string',
+                pattern: '\\S',
+                description: 'Module ID (e.g., M00001, M00002)',
+              },
             },
             required: ['module_id'],
           },
@@ -698,10 +878,20 @@ class KEGGServer {
           name: 'search_ko_entries',
           description: 'Search KEGG Orthology entries by function or gene name',
           inputSchema: {
-            type: 'object',
+            type: 'object' as const,
+            additionalProperties: false,
             properties: {
-              query: { type: 'string', description: 'Search query (function or gene name)' },
-              max_results: { type: 'number', description: 'Maximum number of results (1-1000, default: 50)', minimum: 1, maximum: 1000 },
+              query: {
+                type: 'string',
+                pattern: '\\S',
+                description: 'Search query (function or gene name)',
+              },
+              max_results: {
+                type: 'integer',
+                description: 'Maximum number of results (1-1000, default: 50)',
+                minimum: 1,
+                maximum: 1000,
+              },
             },
             required: ['query'],
           },
@@ -710,9 +900,14 @@ class KEGGServer {
           name: 'get_ko_info',
           description: 'Get detailed information for a specific KO entry',
           inputSchema: {
-            type: 'object',
+            type: 'object' as const,
+            additionalProperties: false,
             properties: {
-              ko_id: { type: 'string', description: 'KO ID (e.g., K00001, K00002)' },
+              ko_id: {
+                type: 'string',
+                pattern: '\\S',
+                description: 'KO ID (e.g., K00001, K00002)',
+              },
             },
             required: ['ko_id'],
           },
@@ -723,10 +918,20 @@ class KEGGServer {
           name: 'search_glycans',
           description: 'Search glycan structures by name or composition',
           inputSchema: {
-            type: 'object',
+            type: 'object' as const,
+            additionalProperties: false,
             properties: {
-              query: { type: 'string', description: 'Search query (glycan name or composition)' },
-              max_results: { type: 'number', description: 'Maximum number of results (1-1000, default: 50)', minimum: 1, maximum: 1000 },
+              query: {
+                type: 'string',
+                pattern: '\\S',
+                description: 'Search query (glycan name or composition)',
+              },
+              max_results: {
+                type: 'integer',
+                description: 'Maximum number of results (1-1000, default: 50)',
+                minimum: 1,
+                maximum: 1000,
+              },
             },
             required: ['query'],
           },
@@ -735,9 +940,14 @@ class KEGGServer {
           name: 'get_glycan_info',
           description: 'Get detailed information for a specific glycan',
           inputSchema: {
-            type: 'object',
+            type: 'object' as const,
+            additionalProperties: false,
             properties: {
-              glycan_id: { type: 'string', description: 'Glycan ID (e.g., G00001, G00002)' },
+              glycan_id: {
+                type: 'string',
+                pattern: '\\S',
+                description: 'Glycan ID (e.g., G00001, G00002)',
+              },
             },
             required: ['glycan_id'],
           },
@@ -748,11 +958,26 @@ class KEGGServer {
           name: 'search_brite',
           description: 'Search BRITE functional hierarchies',
           inputSchema: {
-            type: 'object',
+            type: 'object' as const,
+            additionalProperties: false,
             properties: {
-              query: { type: 'string', description: 'Search query (function or category)' },
-              hierarchy_type: { type: 'string', enum: ['br', 'ko', 'jp'], description: 'Type of BRITE hierarchy (default: br)' },
-              max_results: { type: 'number', description: 'Maximum number of results (1-1000, default: 50)', minimum: 1, maximum: 1000 },
+              query: {
+                type: 'string',
+                pattern: '\\S',
+                description: 'Search query (function or category)',
+              },
+              hierarchy_type: {
+                type: 'string',
+                pattern: '\\S',
+                enum: ['br', 'ko', 'jp'],
+                description: 'Type of BRITE hierarchy (default: br)',
+              },
+              max_results: {
+                type: 'integer',
+                description: 'Maximum number of results (1-1000, default: 50)',
+                minimum: 1,
+                maximum: 1000,
+              },
             },
             required: ['query'],
           },
@@ -761,10 +986,20 @@ class KEGGServer {
           name: 'get_brite_info',
           description: 'Get detailed information for a specific BRITE entry',
           inputSchema: {
-            type: 'object',
+            type: 'object' as const,
+            additionalProperties: false,
             properties: {
-              brite_id: { type: 'string', description: 'BRITE ID (e.g., br:br08301, ko:K00001)' },
-              format: { type: 'string', enum: ['json', 'htext'], description: 'Output format (default: json)' },
+              brite_id: {
+                type: 'string',
+                pattern: '\\S',
+                description: 'BRITE ID (e.g., br:br08301, ko00001)',
+              },
+              format: {
+                type: 'string',
+                pattern: '\\S',
+                enum: ['json', 'htext'],
+                description: 'Output format (default: json)',
+              },
             },
             required: ['brite_id'],
           },
@@ -775,9 +1010,14 @@ class KEGGServer {
           name: 'get_pathway_compounds',
           description: 'Get all compounds involved in a specific pathway',
           inputSchema: {
-            type: 'object',
+            type: 'object' as const,
+            additionalProperties: false,
             properties: {
-              pathway_id: { type: 'string', description: 'Pathway ID (e.g., map00010, hsa00010)' },
+              pathway_id: {
+                type: 'string',
+                pattern: '\\S',
+                description: 'Pathway ID (e.g., map00010, hsa00010)',
+              },
             },
             required: ['pathway_id'],
           },
@@ -786,9 +1026,14 @@ class KEGGServer {
           name: 'get_pathway_reactions',
           description: 'Get all reactions involved in a specific pathway',
           inputSchema: {
-            type: 'object',
+            type: 'object' as const,
+            additionalProperties: false,
             properties: {
-              pathway_id: { type: 'string', description: 'Pathway ID (e.g., map00010, rn00010)' },
+              pathway_id: {
+                type: 'string',
+                pattern: '\\S',
+                description: 'Pathway ID (e.g., map00010, rn00010)',
+              },
             },
             required: ['pathway_id'],
           },
@@ -797,9 +1042,14 @@ class KEGGServer {
           name: 'get_compound_reactions',
           description: 'Get all reactions involving a specific compound',
           inputSchema: {
-            type: 'object',
+            type: 'object' as const,
+            additionalProperties: false,
             properties: {
-              compound_id: { type: 'string', description: 'Compound ID (e.g., C00002, C00031)' },
+              compound_id: {
+                type: 'string',
+                pattern: '\\S',
+                description: 'Compound ID (e.g., C00002, C00031)',
+              },
             },
             required: ['compound_id'],
           },
@@ -808,10 +1058,22 @@ class KEGGServer {
           name: 'get_gene_orthologs',
           description: 'Find orthologous genes across organisms',
           inputSchema: {
-            type: 'object',
+            type: 'object' as const,
+            additionalProperties: false,
             properties: {
-              gene_id: { type: 'string', description: 'Gene ID (e.g., hsa:1956)' },
-              target_organisms: { type: 'array', items: { type: 'string' }, description: 'Target organism codes (optional, e.g., [mmu, rno, dme])' },
+              gene_id: {
+                type: 'string',
+                pattern: '\\S',
+                description: 'Gene ID (e.g., hsa:1956)',
+              },
+              target_organisms: {
+                type: 'array',
+                minItems: 1,
+                maxItems: 10,
+                items: { type: 'string', pattern: '\\S' },
+                description:
+                  'Target organism codes (optional, e.g., [mmu, rno, dme])',
+              },
             },
             required: ['gene_id'],
           },
@@ -820,10 +1082,22 @@ class KEGGServer {
           name: 'batch_entry_lookup',
           description: 'Process multiple KEGG entries efficiently',
           inputSchema: {
-            type: 'object',
+            type: 'object' as const,
+            additionalProperties: false,
             properties: {
-              entry_ids: { type: 'array', items: { type: 'string' }, description: 'KEGG entry IDs (1-50)', minItems: 1, maxItems: 50 },
-              operation: { type: 'string', enum: ['info', 'sequence', 'pathway', 'link'], description: 'Operation to perform (default: info)' },
+              entry_ids: {
+                type: 'array',
+                items: { type: 'string', pattern: '\\S' },
+                description: 'KEGG entry IDs (1-50)',
+                minItems: 1,
+                maxItems: 50,
+              },
+              operation: {
+                type: 'string',
+                pattern: '\\S',
+                enum: ['info', 'sequence', 'pathway', 'link'],
+                description: 'Operation to perform (default: info)',
+              },
             },
             required: ['entry_ids'],
           },
@@ -834,148 +1108,211 @@ class KEGGServer {
           name: 'convert_identifiers',
           description: 'Convert between KEGG and external database identifiers',
           inputSchema: {
-            type: 'object',
+            type: 'object' as const,
+            additionalProperties: false,
             properties: {
-              source_db: { type: 'string', description: 'Source database (e.g., hsa, ncbi-geneid, uniprot)' },
-              target_db: { type: 'string', description: 'Target database (e.g., hsa, ncbi-geneid, uniprot)' },
-              identifiers: { type: 'array', items: { type: 'string' }, description: 'Identifiers to convert (optional, for batch conversion)' },
+              source_db: {
+                type: 'string',
+                pattern: '\\S',
+                description:
+                  'Source database (e.g., hsa, ncbi-geneid, uniprot)',
+              },
+              target_db: {
+                type: 'string',
+                pattern: '\\S',
+                description:
+                  'Target database (e.g., hsa, ncbi-geneid, uniprot)',
+              },
+              identifiers: {
+                type: 'array',
+                minItems: 1,
+                maxItems: 10,
+                items: { type: 'string', pattern: '\\S' },
+                description:
+                  'Identifiers to convert (optional, for batch conversion)',
+              },
             },
             required: ['source_db', 'target_db'],
           },
         },
         {
           name: 'find_related_entries',
-          description: 'Find related entries across KEGG databases using cross-references',
+          description:
+            'Find related entries across KEGG databases using cross-references',
           inputSchema: {
-            type: 'object',
+            type: 'object' as const,
+            additionalProperties: false,
             properties: {
-              source_db: { type: 'string', description: 'Source database (e.g., pathway, compound, gene)' },
-              target_db: { type: 'string', description: 'Target database (e.g., pathway, compound, gene)' },
-              source_entries: { type: 'array', items: { type: 'string' }, description: 'Source entries to find links for (optional)' },
+              source_db: {
+                type: 'string',
+                pattern: '\\S',
+                description: 'Source database (e.g., pathway, compound, gene)',
+              },
+              target_db: {
+                type: 'string',
+                pattern: '\\S',
+                description: 'Target database (e.g., pathway, compound, gene)',
+              },
+              source_entries: {
+                type: 'array',
+                minItems: 1,
+                maxItems: 10,
+                items: { type: 'string', pattern: '\\S' },
+                description: 'Source entries to find links for (optional)',
+              },
             },
             required: ['source_db', 'target_db'],
           },
         },
       ],
-    }));
+    };
+    const ajv = new AjvJsonSchemaValidator();
+    const validators = new Map(
+      catalog.tools.map((tool) => [
+        tool.name,
+        ajv.getValidator(tool.inputSchema),
+      ]),
+    );
+    this.server.setRequestHandler(ListToolsRequestSchema, async () => catalog);
 
-    this.server.setRequestHandler(CallToolRequestSchema, async (request: any) => {
-      const { name, arguments: args } = request.params;
-
-      try {
-        switch (name) {
-          // Database Information
-          case 'get_database_info':
-            return await this.handleGetDatabaseInfo(args);
-          case 'list_organisms':
-            return await this.handleListOrganisms(args);
-
-          // Pathway Analysis
-          case 'search_pathways':
-            return await this.handleSearchPathways(args);
-          case 'get_pathway_info':
-            return await this.handleGetPathwayInfo(args);
-          case 'get_pathway_genes':
-            return await this.handleGetPathwayGenes(args);
-
-          // Gene Analysis
-          case 'search_genes':
-            return await this.handleSearchGenes(args);
-          case 'get_gene_info':
-            return await this.handleGetGeneInfo(args);
-
-          // Compound Analysis
-          case 'search_compounds':
-            return await this.handleSearchCompounds(args);
-          case 'get_compound_info':
-            return await this.handleGetCompoundInfo(args);
-
-          // Reaction & Enzyme Analysis
-          case 'search_reactions':
-            return await this.handleSearchReactions(args);
-          case 'get_reaction_info':
-            return await this.handleGetReactionInfo(args);
-          case 'search_enzymes':
-            return await this.handleSearchEnzymes(args);
-          case 'get_enzyme_info':
-            return await this.handleGetEnzymeInfo(args);
-
-          // Disease & Drug Analysis
-          case 'search_diseases':
-            return await this.handleSearchDiseases(args);
-          case 'get_disease_info':
-            return await this.handleGetDiseaseInfo(args);
-          case 'search_drugs':
-            return await this.handleSearchDrugs(args);
-          case 'get_drug_info':
-            return await this.handleGetDrugInfo(args);
-          case 'get_drug_interactions':
-            return await this.handleGetDrugInteractions(args);
-
-          // Module & Orthology Analysis
-          case 'search_modules':
-            return await this.handleSearchModules(args);
-          case 'get_module_info':
-            return await this.handleGetModuleInfo(args);
-          case 'search_ko_entries':
-            return await this.handleSearchKoEntries(args);
-          case 'get_ko_info':
-            return await this.handleGetKoInfo(args);
-
-          // Glycan Analysis
-          case 'search_glycans':
-            return await this.handleSearchGlycans(args);
-          case 'get_glycan_info':
-            return await this.handleGetGlycanInfo(args);
-
-          // BRITE Hierarchy Analysis
-          case 'search_brite':
-            return await this.handleSearchBrite(args);
-          case 'get_brite_info':
-            return await this.handleGetBriteInfo(args);
-
-          // Advanced Analysis Tools
-          case 'get_pathway_compounds':
-            return await this.handleGetPathwayCompounds(args);
-          case 'get_pathway_reactions':
-            return await this.handleGetPathwayReactions(args);
-          case 'get_compound_reactions':
-            return await this.handleGetCompoundReactions(args);
-          case 'get_gene_orthologs':
-            return await this.handleGetGeneOrthologs(args);
-          case 'batch_entry_lookup':
-            return await this.handleBatchEntryLookup(args);
-
-          // Cross-References
-          case 'convert_identifiers':
-            return await this.handleConvertIdentifiers(args);
-          case 'find_related_entries':
-            return await this.handleFindRelatedEntries(args);
-
-          default:
-            throw new McpError(
-              ErrorCode.MethodNotFound,
-              `Unknown tool: ${name}`
-            );
+    this.server.setRequestHandler(
+      CallToolRequestSchema,
+      async (request: any) => {
+        const { name, arguments: args = {} } = request.params;
+        const check = validators.get(name)?.(args);
+        if (check && !check.valid)
+          throw new McpError(ErrorCode.InvalidParams, check.errorMessage);
+        for (const [key, value] of Object.entries(args)) {
+          for (const item of Array.isArray(value) ? value : [value]) {
+            if (
+              typeof item === 'string' &&
+              (item === '.' ||
+                item === '..' ||
+                (key !== 'query' && !/^[\w:.-]+$/.test(item)))
+            ) {
+              throw new McpError(ErrorCode.InvalidParams, `Invalid ${key}`);
+            }
+          }
         }
-      } catch (error) {
-        return {
-          content: [
-            {
-              type: 'text',
-              text: `Error executing tool ${name}: ${error instanceof Error ? error.message : 'Unknown error'}`,
-            },
-          ],
-          isError: true,
-        };
-      }
-    });
+
+        try {
+          switch (name) {
+            // Database Information
+            case 'get_database_info':
+              return await this.handleGetDatabaseInfo(args);
+            case 'list_organisms':
+              return await this.handleListOrganisms(args);
+
+            // Pathway Analysis
+            case 'search_pathways':
+              return await this.handleSearchPathways(args);
+            case 'get_pathway_info':
+              return await this.handleGetPathwayInfo(args);
+            case 'get_pathway_genes':
+              return await this.handleGetPathwayGenes(args);
+
+            // Gene Analysis
+            case 'search_genes':
+              return await this.handleSearchGenes(args);
+            case 'get_gene_info':
+              return await this.handleGetGeneInfo(args);
+
+            // Compound Analysis
+            case 'search_compounds':
+              return await this.handleSearchCompounds(args);
+            case 'get_compound_info':
+              return await this.handleGetCompoundInfo(args);
+
+            // Reaction & Enzyme Analysis
+            case 'search_reactions':
+              return await this.handleSearchReactions(args);
+            case 'get_reaction_info':
+              return await this.handleGetReactionInfo(args);
+            case 'search_enzymes':
+              return await this.handleSearchEnzymes(args);
+            case 'get_enzyme_info':
+              return await this.handleGetEnzymeInfo(args);
+
+            // Disease & Drug Analysis
+            case 'search_diseases':
+              return await this.handleSearchDiseases(args);
+            case 'get_disease_info':
+              return await this.handleGetDiseaseInfo(args);
+            case 'search_drugs':
+              return await this.handleSearchDrugs(args);
+            case 'get_drug_info':
+              return await this.handleGetDrugInfo(args);
+            case 'get_drug_interactions':
+              return await this.handleGetDrugInteractions(args);
+
+            // Module & Orthology Analysis
+            case 'search_modules':
+              return await this.handleSearchModules(args);
+            case 'get_module_info':
+              return await this.handleGetModuleInfo(args);
+            case 'search_ko_entries':
+              return await this.handleSearchKoEntries(args);
+            case 'get_ko_info':
+              return await this.handleGetKoInfo(args);
+
+            // Glycan Analysis
+            case 'search_glycans':
+              return await this.handleSearchGlycans(args);
+            case 'get_glycan_info':
+              return await this.handleGetGlycanInfo(args);
+
+            // BRITE Hierarchy Analysis
+            case 'search_brite':
+              return await this.handleSearchBrite(args);
+            case 'get_brite_info':
+              return await this.handleGetBriteInfo(args);
+
+            // Advanced Analysis Tools
+            case 'get_pathway_compounds':
+              return await this.handleGetPathwayCompounds(args);
+            case 'get_pathway_reactions':
+              return await this.handleGetPathwayReactions(args);
+            case 'get_compound_reactions':
+              return await this.handleGetCompoundReactions(args);
+            case 'get_gene_orthologs':
+              return await this.handleGetGeneOrthologs(args);
+            case 'batch_entry_lookup':
+              return await this.handleBatchEntryLookup(args);
+
+            // Cross-References
+            case 'convert_identifiers':
+              return await this.handleConvertIdentifiers(args);
+            case 'find_related_entries':
+              return await this.handleFindRelatedEntries(args);
+
+            default:
+              throw new McpError(
+                ErrorCode.MethodNotFound,
+                `Unknown tool: ${name}`,
+              );
+          }
+        } catch (error) {
+          return {
+            content: [
+              {
+                type: 'text',
+                text: `Error executing tool ${name}: ${error instanceof Error ? error.message : 'Unknown error'}`,
+              },
+            ],
+            isError: true,
+          };
+        }
+      },
+    );
   }
 
   // Tool handler implementations
   private async handleGetDatabaseInfo(args: any) {
     if (!args.database || typeof args.database !== 'string') {
-      throw new McpError(ErrorCode.InvalidParams, 'Database parameter is required');
+      throw new McpError(
+        ErrorCode.InvalidParams,
+        'Database parameter is required',
+      );
     }
 
     try {
@@ -984,17 +1321,21 @@ class KEGGServer {
         content: [
           {
             type: 'text',
-            text: JSON.stringify({
-              database: args.database,
-              info: response.data,
-            }, null, 2),
+            text: JSON.stringify(
+              {
+                database: args.database,
+                info: response.data,
+              },
+              null,
+              2,
+            ),
           },
         ],
       };
     } catch (error) {
       throw new McpError(
         ErrorCode.InternalError,
-        `Failed to get database info: ${error instanceof Error ? error.message : 'Unknown error'}`
+        `Failed to get database info: ${error instanceof Error ? error.message : 'Unknown error'}`,
       );
     }
   }
@@ -1010,25 +1351,29 @@ class KEGGServer {
       const limit = args.limit || 100;
 
       const limitedOrganisms = Object.fromEntries(
-        Object.entries(organisms).slice(0, limit)
+        Object.entries(organisms).slice(0, limit),
       );
 
       return {
         content: [
           {
             type: 'text',
-            text: JSON.stringify({
-              total_organisms: Object.keys(organisms).length,
-              returned_count: Object.keys(limitedOrganisms).length,
-              organisms: limitedOrganisms,
-            }, null, 2),
+            text: JSON.stringify(
+              {
+                total_organisms: Object.keys(organisms).length,
+                returned_count: Object.keys(limitedOrganisms).length,
+                organisms: limitedOrganisms,
+              },
+              null,
+              2,
+            ),
           },
         ],
       };
     } catch (error) {
       throw new McpError(
         ErrorCode.InternalError,
-        `Failed to list organisms: ${error instanceof Error ? error.message : 'Unknown error'}`
+        `Failed to list organisms: ${error instanceof Error ? error.message : 'Unknown error'}`,
       );
     }
   }
@@ -1039,33 +1384,49 @@ class KEGGServer {
     }
 
     try {
-      const database = args.organism_code ? `pathway/${args.organism_code}` : 'pathway';
-      const response = await this.apiClient.get(`/find/${database}/${encodeURIComponent(args.query)}`);
+      const response = args.organism_code
+        ? await this.apiClient.get(`/list/pathway/${args.organism_code}`)
+        : await this.apiClient.get(
+            `/find/pathway/${encodeURIComponent(args.query)}`,
+          );
       const results = this.parseKEGGList(response.data);
+      if (args.organism_code) {
+        const words = args.query.toLowerCase().trim().split(/\s+/);
+        for (const [id, value] of Object.entries(results)) {
+          const text = `${id} ${value}`.toLowerCase();
+          if (!words.every((word) => text.includes(word))) delete results[id];
+        }
+      }
       const maxResults = args.max_results || 50;
 
       const limitedResults = Object.fromEntries(
-        Object.entries(results).slice(0, maxResults)
+        Object.entries(results).slice(0, maxResults),
       );
 
       return {
         content: [
           {
             type: 'text',
-            text: JSON.stringify({
-              query: args.query,
-              database: database,
-              total_found: Object.keys(results).length,
-              returned_count: Object.keys(limitedResults).length,
-              pathways: limitedResults,
-            }, null, 2),
+            text: JSON.stringify(
+              {
+                query: args.query,
+                database: args.organism_code
+                  ? `pathway/${args.organism_code}`
+                  : 'pathway',
+                total_found: Object.keys(results).length,
+                returned_count: Object.keys(limitedResults).length,
+                pathways: limitedResults,
+              },
+              null,
+              2,
+            ),
           },
         ],
       };
     } catch (error) {
       throw new McpError(
         ErrorCode.InternalError,
-        `Failed to search pathways: ${error instanceof Error ? error.message : 'Unknown error'}`
+        `Failed to search pathways: ${error instanceof Error ? error.message : 'Unknown error'}`,
       );
     }
   }
@@ -1083,8 +1444,25 @@ class KEGGServer {
         endpoint += `/${format}`;
       }
 
+      if (format === 'image') {
+        const { data } = await this.apiClient.get(endpoint, {
+          responseType: 'arraybuffer',
+        });
+        const bytes = Buffer.from(data);
+        if (bytes.readUInt32BE(0) !== 0x89504e47)
+          throw new Error('Invalid KEGG PNG');
+        return {
+          content: [
+            {
+              type: 'image',
+              mimeType: 'image/png',
+              data: bytes.toString('base64'),
+            },
+          ],
+        };
+      }
       const response = await this.apiClient.get(endpoint);
-
+      if (!response.data) throw new Error('Missing KEGG pathway');
       if (format === 'json') {
         const pathwayInfo = this.parseKEGGEntry(response.data);
         return {
@@ -1108,7 +1486,7 @@ class KEGGServer {
     } catch (error) {
       throw new McpError(
         ErrorCode.InternalError,
-        `Failed to get pathway info: ${error instanceof Error ? error.message : 'Unknown error'}`
+        `Failed to get pathway info: ${error instanceof Error ? error.message : 'Unknown error'}`,
       );
     }
   }
@@ -1119,25 +1497,34 @@ class KEGGServer {
     }
 
     try {
-      const response = await this.apiClient.get(`/link/genes/${args.pathway_id}`);
+      const code = args.pathway_id.match(/^(?:path:)?([a-z]+)\d{5}$/)?.[1];
+      if (!code || ['map', 'ko', 'ec', 'rn'].includes(code))
+        throw new Error('Use an organism-specific pathway ID for genes');
+      const response = await this.apiClient.get(
+        `/link/${code}/${args.pathway_id}`,
+      );
       const geneLinks = this.parseKEGGList(response.data);
 
       return {
         content: [
           {
             type: 'text',
-            text: JSON.stringify({
-              pathway_id: args.pathway_id,
-              gene_count: Object.keys(geneLinks).length,
-              genes: geneLinks,
-            }, null, 2),
+            text: JSON.stringify(
+              {
+                pathway_id: args.pathway_id,
+                gene_count: countRows(geneLinks),
+                genes: geneLinks,
+              },
+              null,
+              2,
+            ),
           },
         ],
       };
     } catch (error) {
       throw new McpError(
         ErrorCode.InternalError,
-        `Failed to get pathway genes: ${error instanceof Error ? error.message : 'Unknown error'}`
+        `Failed to get pathway genes: ${error instanceof Error ? error.message : 'Unknown error'}`,
       );
     }
   }
@@ -1149,32 +1536,38 @@ class KEGGServer {
 
     try {
       const database = args.organism_code || 'genes';
-      const response = await this.apiClient.get(`/find/${database}/${encodeURIComponent(args.query)}`);
+      const response = await this.apiClient.get(
+        `/find/${database}/${encodeURIComponent(args.query)}`,
+      );
       const results = this.parseKEGGList(response.data);
       const maxResults = args.max_results || 50;
 
       const limitedResults = Object.fromEntries(
-        Object.entries(results).slice(0, maxResults)
+        Object.entries(results).slice(0, maxResults),
       );
 
       return {
         content: [
           {
             type: 'text',
-            text: JSON.stringify({
-              query: args.query,
-              database: database,
-              total_found: Object.keys(results).length,
-              returned_count: Object.keys(limitedResults).length,
-              genes: limitedResults,
-            }, null, 2),
+            text: JSON.stringify(
+              {
+                query: args.query,
+                database: database,
+                total_found: Object.keys(results).length,
+                returned_count: Object.keys(limitedResults).length,
+                genes: limitedResults,
+              },
+              null,
+              2,
+            ),
           },
         ],
       };
     } catch (error) {
       throw new McpError(
         ErrorCode.InternalError,
-        `Failed to search genes: ${error instanceof Error ? error.message : 'Unknown error'}`
+        `Failed to search genes: ${error instanceof Error ? error.message : 'Unknown error'}`,
       );
     }
   }
@@ -1189,20 +1582,19 @@ class KEGGServer {
       const geneInfo = this.parseKEGGEntry(response.data);
 
       if (args.include_sequences) {
-        try {
-          const [aaseqResponse, ntseqResponse] = await Promise.all([
-            this.apiClient.get(`/get/${args.gene_id}/aaseq`).catch(() => ({ data: null })),
-            this.apiClient.get(`/get/${args.gene_id}/ntseq`).catch(() => ({ data: null })),
-          ]);
-
-          if (aaseqResponse.data) {
-            geneInfo.aaseq = aaseqResponse.data;
+        for (const field of ['aaseq', 'ntseq']) {
+          try {
+            const { data } = await this.apiClient.get(
+              `/get/${args.gene_id}/${field}`,
+            );
+            if (!data?.startsWith('>'))
+              throw new Error('Missing FASTA response');
+            geneInfo[field] = data;
+          } catch (error) {
+            if (!axios.isAxiosError(error) || error.response?.status !== 404)
+              throw error;
+            geneInfo[field] = null;
           }
-          if (ntseqResponse.data) {
-            geneInfo.ntseq = ntseqResponse.data;
-          }
-        } catch (error) {
-          // Sequences not available, continue without them
         }
       }
 
@@ -1217,7 +1609,7 @@ class KEGGServer {
     } catch (error) {
       throw new McpError(
         ErrorCode.InternalError,
-        `Failed to get gene info: ${error instanceof Error ? error.message : 'Unknown error'}`
+        `Failed to get gene info: ${error instanceof Error ? error.message : 'Unknown error'}`,
       );
     }
   }
@@ -1246,27 +1638,31 @@ class KEGGServer {
       const maxResults = args.max_results || 50;
 
       const limitedResults = Object.fromEntries(
-        Object.entries(results).slice(0, maxResults)
+        Object.entries(results).slice(0, maxResults),
       );
 
       return {
         content: [
           {
             type: 'text',
-            text: JSON.stringify({
-              query: args.query,
-              search_type: searchType,
-              total_found: Object.keys(results).length,
-              returned_count: Object.keys(limitedResults).length,
-              compounds: limitedResults,
-            }, null, 2),
+            text: JSON.stringify(
+              {
+                query: args.query,
+                search_type: searchType,
+                total_found: Object.keys(results).length,
+                returned_count: Object.keys(limitedResults).length,
+                compounds: limitedResults,
+              },
+              null,
+              2,
+            ),
           },
         ],
       };
     } catch (error) {
       throw new McpError(
         ErrorCode.InternalError,
-        `Failed to search compounds: ${error instanceof Error ? error.message : 'Unknown error'}`
+        `Failed to search compounds: ${error instanceof Error ? error.message : 'Unknown error'}`,
       );
     }
   }
@@ -1291,14 +1687,17 @@ class KEGGServer {
     } catch (error) {
       throw new McpError(
         ErrorCode.InternalError,
-        `Failed to get compound info: ${error instanceof Error ? error.message : 'Unknown error'}`
+        `Failed to get compound info: ${error instanceof Error ? error.message : 'Unknown error'}`,
       );
     }
   }
 
   private async handleConvertIdentifiers(args: any) {
     if (!args.source_db || !args.target_db) {
-      throw new McpError(ErrorCode.InvalidParams, 'Source and target databases are required');
+      throw new McpError(
+        ErrorCode.InvalidParams,
+        'Source and target databases are required',
+      );
     }
 
     try {
@@ -1306,7 +1705,9 @@ class KEGGServer {
 
       if (args.identifiers && args.identifiers.length > 0) {
         // Convert specific identifiers
-        const identifierList = args.identifiers.join('+');
+        const identifierList = args.identifiers
+          .map((id: string) => sourceId(args.source_db, id))
+          .join('+');
         endpoint = `/conv/${args.target_db}/${identifierList}`;
       } else {
         // Get all conversions between databases
@@ -1320,26 +1721,33 @@ class KEGGServer {
         content: [
           {
             type: 'text',
-            text: JSON.stringify({
-              source_db: args.source_db,
-              target_db: args.target_db,
-              conversion_count: Object.keys(conversions).length,
-              conversions: conversions,
-            }, null, 2),
+            text: JSON.stringify(
+              {
+                source_db: args.source_db,
+                target_db: args.target_db,
+                conversion_count: countRows(conversions),
+                conversions: conversions,
+              },
+              null,
+              2,
+            ),
           },
         ],
       };
     } catch (error) {
       throw new McpError(
         ErrorCode.InternalError,
-        `Failed to convert identifiers: ${error instanceof Error ? error.message : 'Unknown error'}`
+        `Failed to convert identifiers: ${error instanceof Error ? error.message : 'Unknown error'}`,
       );
     }
   }
 
   private async handleFindRelatedEntries(args: any) {
     if (!args.source_db || !args.target_db) {
-      throw new McpError(ErrorCode.InvalidParams, 'Source and target databases are required');
+      throw new McpError(
+        ErrorCode.InvalidParams,
+        'Source and target databases are required',
+      );
     }
 
     try {
@@ -1347,7 +1755,9 @@ class KEGGServer {
 
       if (args.source_entries && args.source_entries.length > 0) {
         // Find links for specific entries
-        const entryList = args.source_entries.join('+');
+        const entryList = args.source_entries
+          .map((id: string) => sourceId(args.source_db, id))
+          .join('+');
         endpoint = `/link/${args.target_db}/${entryList}`;
       } else {
         // Get all links between databases
@@ -1361,19 +1771,23 @@ class KEGGServer {
         content: [
           {
             type: 'text',
-            text: JSON.stringify({
-              source_db: args.source_db,
-              target_db: args.target_db,
-              link_count: Object.keys(links).length,
-              links: links,
-            }, null, 2),
+            text: JSON.stringify(
+              {
+                source_db: args.source_db,
+                target_db: args.target_db,
+                link_count: countRows(links),
+                links: links,
+              },
+              null,
+              2,
+            ),
           },
         ],
       };
     } catch (error) {
       throw new McpError(
         ErrorCode.InternalError,
-        `Failed to find related entries: ${error instanceof Error ? error.message : 'Unknown error'}`
+        `Failed to find related entries: ${error instanceof Error ? error.message : 'Unknown error'}`,
       );
     }
   }
@@ -1385,31 +1799,37 @@ class KEGGServer {
     }
 
     try {
-      const response = await this.apiClient.get(`/find/reaction/${encodeURIComponent(args.query)}`);
+      const response = await this.apiClient.get(
+        `/find/reaction/${encodeURIComponent(args.query)}`,
+      );
       const results = this.parseKEGGList(response.data);
       const maxResults = args.max_results || 50;
 
       const limitedResults = Object.fromEntries(
-        Object.entries(results).slice(0, maxResults)
+        Object.entries(results).slice(0, maxResults),
       );
 
       return {
         content: [
           {
             type: 'text',
-            text: JSON.stringify({
-              query: args.query,
-              total_found: Object.keys(results).length,
-              returned_count: Object.keys(limitedResults).length,
-              reactions: limitedResults,
-            }, null, 2),
+            text: JSON.stringify(
+              {
+                query: args.query,
+                total_found: Object.keys(results).length,
+                returned_count: Object.keys(limitedResults).length,
+                reactions: limitedResults,
+              },
+              null,
+              2,
+            ),
           },
         ],
       };
     } catch (error) {
       throw new McpError(
         ErrorCode.InternalError,
-        `Failed to search reactions: ${error instanceof Error ? error.message : 'Unknown error'}`
+        `Failed to search reactions: ${error instanceof Error ? error.message : 'Unknown error'}`,
       );
     }
   }
@@ -1434,7 +1854,7 @@ class KEGGServer {
     } catch (error) {
       throw new McpError(
         ErrorCode.InternalError,
-        `Failed to get reaction info: ${error instanceof Error ? error.message : 'Unknown error'}`
+        `Failed to get reaction info: ${error instanceof Error ? error.message : 'Unknown error'}`,
       );
     }
   }
@@ -1445,31 +1865,37 @@ class KEGGServer {
     }
 
     try {
-      const response = await this.apiClient.get(`/find/enzyme/${encodeURIComponent(args.query)}`);
+      const response = await this.apiClient.get(
+        `/find/enzyme/${encodeURIComponent(args.query)}`,
+      );
       const results = this.parseKEGGList(response.data);
       const maxResults = args.max_results || 50;
 
       const limitedResults = Object.fromEntries(
-        Object.entries(results).slice(0, maxResults)
+        Object.entries(results).slice(0, maxResults),
       );
 
       return {
         content: [
           {
             type: 'text',
-            text: JSON.stringify({
-              query: args.query,
-              total_found: Object.keys(results).length,
-              returned_count: Object.keys(limitedResults).length,
-              enzymes: limitedResults,
-            }, null, 2),
+            text: JSON.stringify(
+              {
+                query: args.query,
+                total_found: Object.keys(results).length,
+                returned_count: Object.keys(limitedResults).length,
+                enzymes: limitedResults,
+              },
+              null,
+              2,
+            ),
           },
         ],
       };
     } catch (error) {
       throw new McpError(
         ErrorCode.InternalError,
-        `Failed to search enzymes: ${error instanceof Error ? error.message : 'Unknown error'}`
+        `Failed to search enzymes: ${error instanceof Error ? error.message : 'Unknown error'}`,
       );
     }
   }
@@ -1480,7 +1906,8 @@ class KEGGServer {
     }
 
     try {
-      const response = await this.apiClient.get(`/get/${args.ec_number}`);
+      const ec = args.ec_number.replace(/^ec:/i, '');
+      const response = await this.apiClient.get(`/get/ec:${ec}`);
       const enzymeInfo = this.parseKEGGEntry(response.data);
 
       return {
@@ -1494,7 +1921,7 @@ class KEGGServer {
     } catch (error) {
       throw new McpError(
         ErrorCode.InternalError,
-        `Failed to get enzyme info: ${error instanceof Error ? error.message : 'Unknown error'}`
+        `Failed to get enzyme info: ${error instanceof Error ? error.message : 'Unknown error'}`,
       );
     }
   }
@@ -1505,31 +1932,37 @@ class KEGGServer {
     }
 
     try {
-      const response = await this.apiClient.get(`/find/disease/${encodeURIComponent(args.query)}`);
+      const response = await this.apiClient.get(
+        `/find/disease/${encodeURIComponent(args.query)}`,
+      );
       const results = this.parseKEGGList(response.data);
       const maxResults = args.max_results || 50;
 
       const limitedResults = Object.fromEntries(
-        Object.entries(results).slice(0, maxResults)
+        Object.entries(results).slice(0, maxResults),
       );
 
       return {
         content: [
           {
             type: 'text',
-            text: JSON.stringify({
-              query: args.query,
-              total_found: Object.keys(results).length,
-              returned_count: Object.keys(limitedResults).length,
-              diseases: limitedResults,
-            }, null, 2),
+            text: JSON.stringify(
+              {
+                query: args.query,
+                total_found: Object.keys(results).length,
+                returned_count: Object.keys(limitedResults).length,
+                diseases: limitedResults,
+              },
+              null,
+              2,
+            ),
           },
         ],
       };
     } catch (error) {
       throw new McpError(
         ErrorCode.InternalError,
-        `Failed to search diseases: ${error instanceof Error ? error.message : 'Unknown error'}`
+        `Failed to search diseases: ${error instanceof Error ? error.message : 'Unknown error'}`,
       );
     }
   }
@@ -1554,7 +1987,7 @@ class KEGGServer {
     } catch (error) {
       throw new McpError(
         ErrorCode.InternalError,
-        `Failed to get disease info: ${error instanceof Error ? error.message : 'Unknown error'}`
+        `Failed to get disease info: ${error instanceof Error ? error.message : 'Unknown error'}`,
       );
     }
   }
@@ -1565,31 +1998,37 @@ class KEGGServer {
     }
 
     try {
-      const response = await this.apiClient.get(`/find/drug/${encodeURIComponent(args.query)}`);
+      const response = await this.apiClient.get(
+        `/find/drug/${encodeURIComponent(args.query)}`,
+      );
       const results = this.parseKEGGList(response.data);
       const maxResults = args.max_results || 50;
 
       const limitedResults = Object.fromEntries(
-        Object.entries(results).slice(0, maxResults)
+        Object.entries(results).slice(0, maxResults),
       );
 
       return {
         content: [
           {
             type: 'text',
-            text: JSON.stringify({
-              query: args.query,
-              total_found: Object.keys(results).length,
-              returned_count: Object.keys(limitedResults).length,
-              drugs: limitedResults,
-            }, null, 2),
+            text: JSON.stringify(
+              {
+                query: args.query,
+                total_found: Object.keys(results).length,
+                returned_count: Object.keys(limitedResults).length,
+                drugs: limitedResults,
+              },
+              null,
+              2,
+            ),
           },
         ],
       };
     } catch (error) {
       throw new McpError(
         ErrorCode.InternalError,
-        `Failed to search drugs: ${error instanceof Error ? error.message : 'Unknown error'}`
+        `Failed to search drugs: ${error instanceof Error ? error.message : 'Unknown error'}`,
       );
     }
   }
@@ -1614,13 +2053,17 @@ class KEGGServer {
     } catch (error) {
       throw new McpError(
         ErrorCode.InternalError,
-        `Failed to get drug info: ${error instanceof Error ? error.message : 'Unknown error'}`
+        `Failed to get drug info: ${error instanceof Error ? error.message : 'Unknown error'}`,
       );
     }
   }
 
   private async handleGetDrugInteractions(args: any) {
-    if (!args.drug_ids || !Array.isArray(args.drug_ids) || args.drug_ids.length === 0) {
+    if (
+      !args.drug_ids ||
+      !Array.isArray(args.drug_ids) ||
+      args.drug_ids.length === 0
+    ) {
       throw new McpError(ErrorCode.InvalidParams, 'Drug IDs array is required');
     }
 
@@ -1633,18 +2076,22 @@ class KEGGServer {
         content: [
           {
             type: 'text',
-            text: JSON.stringify({
-              drug_ids: args.drug_ids,
-              interaction_count: Object.keys(interactions).length,
-              interactions: interactions,
-            }, null, 2),
+            text: JSON.stringify(
+              {
+                drug_ids: args.drug_ids,
+                interaction_count: countRows(interactions),
+                interactions: interactions,
+              },
+              null,
+              2,
+            ),
           },
         ],
       };
     } catch (error) {
       throw new McpError(
         ErrorCode.InternalError,
-        `Failed to get drug interactions: ${error instanceof Error ? error.message : 'Unknown error'}`
+        `Failed to get drug interactions: ${error instanceof Error ? error.message : 'Unknown error'}`,
       );
     }
   }
@@ -1655,31 +2102,37 @@ class KEGGServer {
     }
 
     try {
-      const response = await this.apiClient.get(`/find/module/${encodeURIComponent(args.query)}`);
+      const response = await this.apiClient.get(
+        `/find/module/${encodeURIComponent(args.query)}`,
+      );
       const results = this.parseKEGGList(response.data);
       const maxResults = args.max_results || 50;
 
       const limitedResults = Object.fromEntries(
-        Object.entries(results).slice(0, maxResults)
+        Object.entries(results).slice(0, maxResults),
       );
 
       return {
         content: [
           {
             type: 'text',
-            text: JSON.stringify({
-              query: args.query,
-              total_found: Object.keys(results).length,
-              returned_count: Object.keys(limitedResults).length,
-              modules: limitedResults,
-            }, null, 2),
+            text: JSON.stringify(
+              {
+                query: args.query,
+                total_found: Object.keys(results).length,
+                returned_count: Object.keys(limitedResults).length,
+                modules: limitedResults,
+              },
+              null,
+              2,
+            ),
           },
         ],
       };
     } catch (error) {
       throw new McpError(
         ErrorCode.InternalError,
-        `Failed to search modules: ${error instanceof Error ? error.message : 'Unknown error'}`
+        `Failed to search modules: ${error instanceof Error ? error.message : 'Unknown error'}`,
       );
     }
   }
@@ -1704,7 +2157,7 @@ class KEGGServer {
     } catch (error) {
       throw new McpError(
         ErrorCode.InternalError,
-        `Failed to get module info: ${error instanceof Error ? error.message : 'Unknown error'}`
+        `Failed to get module info: ${error instanceof Error ? error.message : 'Unknown error'}`,
       );
     }
   }
@@ -1715,31 +2168,37 @@ class KEGGServer {
     }
 
     try {
-      const response = await this.apiClient.get(`/find/ko/${encodeURIComponent(args.query)}`);
+      const response = await this.apiClient.get(
+        `/find/ko/${encodeURIComponent(args.query)}`,
+      );
       const results = this.parseKEGGList(response.data);
       const maxResults = args.max_results || 50;
 
       const limitedResults = Object.fromEntries(
-        Object.entries(results).slice(0, maxResults)
+        Object.entries(results).slice(0, maxResults),
       );
 
       return {
         content: [
           {
             type: 'text',
-            text: JSON.stringify({
-              query: args.query,
-              total_found: Object.keys(results).length,
-              returned_count: Object.keys(limitedResults).length,
-              ko_entries: limitedResults,
-            }, null, 2),
+            text: JSON.stringify(
+              {
+                query: args.query,
+                total_found: Object.keys(results).length,
+                returned_count: Object.keys(limitedResults).length,
+                ko_entries: limitedResults,
+              },
+              null,
+              2,
+            ),
           },
         ],
       };
     } catch (error) {
       throw new McpError(
         ErrorCode.InternalError,
-        `Failed to search KO entries: ${error instanceof Error ? error.message : 'Unknown error'}`
+        `Failed to search KO entries: ${error instanceof Error ? error.message : 'Unknown error'}`,
       );
     }
   }
@@ -1764,7 +2223,7 @@ class KEGGServer {
     } catch (error) {
       throw new McpError(
         ErrorCode.InternalError,
-        `Failed to get KO info: ${error instanceof Error ? error.message : 'Unknown error'}`
+        `Failed to get KO info: ${error instanceof Error ? error.message : 'Unknown error'}`,
       );
     }
   }
@@ -1775,31 +2234,37 @@ class KEGGServer {
     }
 
     try {
-      const response = await this.apiClient.get(`/find/glycan/${encodeURIComponent(args.query)}`);
+      const response = await this.apiClient.get(
+        `/find/glycan/${encodeURIComponent(args.query)}`,
+      );
       const results = this.parseKEGGList(response.data);
       const maxResults = args.max_results || 50;
 
       const limitedResults = Object.fromEntries(
-        Object.entries(results).slice(0, maxResults)
+        Object.entries(results).slice(0, maxResults),
       );
 
       return {
         content: [
           {
             type: 'text',
-            text: JSON.stringify({
-              query: args.query,
-              total_found: Object.keys(results).length,
-              returned_count: Object.keys(limitedResults).length,
-              glycans: limitedResults,
-            }, null, 2),
+            text: JSON.stringify(
+              {
+                query: args.query,
+                total_found: Object.keys(results).length,
+                returned_count: Object.keys(limitedResults).length,
+                glycans: limitedResults,
+              },
+              null,
+              2,
+            ),
           },
         ],
       };
     } catch (error) {
       throw new McpError(
         ErrorCode.InternalError,
-        `Failed to search glycans: ${error instanceof Error ? error.message : 'Unknown error'}`
+        `Failed to search glycans: ${error instanceof Error ? error.message : 'Unknown error'}`,
       );
     }
   }
@@ -1824,7 +2289,7 @@ class KEGGServer {
     } catch (error) {
       throw new McpError(
         ErrorCode.InternalError,
-        `Failed to get glycan info: ${error instanceof Error ? error.message : 'Unknown error'}`
+        `Failed to get glycan info: ${error instanceof Error ? error.message : 'Unknown error'}`,
       );
     }
   }
@@ -1836,32 +2301,40 @@ class KEGGServer {
 
     try {
       const hierarchyType = args.hierarchy_type || 'br';
-      const response = await this.apiClient.get(`/find/brite/${encodeURIComponent(args.query)}`);
+      const response = await this.apiClient.get(`/list/brite/${hierarchyType}`);
       const results = this.parseKEGGList(response.data);
+      for (const [id, value] of Object.entries(results)) {
+        if (!`${id} ${value}`.toLowerCase().includes(args.query.toLowerCase()))
+          delete results[id];
+      }
       const maxResults = args.max_results || 50;
 
       const limitedResults = Object.fromEntries(
-        Object.entries(results).slice(0, maxResults)
+        Object.entries(results).slice(0, maxResults),
       );
 
       return {
         content: [
           {
             type: 'text',
-            text: JSON.stringify({
-              query: args.query,
-              hierarchy_type: hierarchyType,
-              total_found: Object.keys(results).length,
-              returned_count: Object.keys(limitedResults).length,
-              brite_entries: limitedResults,
-            }, null, 2),
+            text: JSON.stringify(
+              {
+                query: args.query,
+                hierarchy_type: hierarchyType,
+                total_found: Object.keys(results).length,
+                returned_count: Object.keys(limitedResults).length,
+                brite_entries: limitedResults,
+              },
+              null,
+              2,
+            ),
           },
         ],
       };
     } catch (error) {
       throw new McpError(
         ErrorCode.InternalError,
-        `Failed to search BRITE: ${error instanceof Error ? error.message : 'Unknown error'}`
+        `Failed to search BRITE: ${error instanceof Error ? error.message : 'Unknown error'}`,
       );
     }
   }
@@ -1873,16 +2346,15 @@ class KEGGServer {
 
     try {
       const format = args.format || 'json';
-      let endpoint = `/get/${args.brite_id}`;
-
-      if (format === 'htext') {
-        endpoint += '/htext';
-      }
-
+      const id = args.brite_id.replace(/^br:/, '');
+      const endpoint = `/get/br:${id}${format === 'json' ? '/json' : ''}`;
       const response = await this.apiClient.get(endpoint);
-
       if (format === 'json') {
-        const briteInfo = this.parseKEGGEntry(response.data);
+        const briteInfo =
+          typeof response.data === 'string'
+            ? JSON.parse(response.data)
+            : response.data;
+        if (!briteInfo?.name) throw new Error('Invalid BRITE hierarchy');
         return {
           content: [
             {
@@ -1904,7 +2376,7 @@ class KEGGServer {
     } catch (error) {
       throw new McpError(
         ErrorCode.InternalError,
-        `Failed to get BRITE info: ${error instanceof Error ? error.message : 'Unknown error'}`
+        `Failed to get BRITE info: ${error instanceof Error ? error.message : 'Unknown error'}`,
       );
     }
   }
@@ -1915,25 +2387,31 @@ class KEGGServer {
     }
 
     try {
-      const response = await this.apiClient.get(`/link/compound/${args.pathway_id}`);
+      const response = await this.apiClient.get(
+        `/link/compound/${args.pathway_id}`,
+      );
       const compoundLinks = this.parseKEGGList(response.data);
 
       return {
         content: [
           {
             type: 'text',
-            text: JSON.stringify({
-              pathway_id: args.pathway_id,
-              compound_count: Object.keys(compoundLinks).length,
-              compounds: compoundLinks,
-            }, null, 2),
+            text: JSON.stringify(
+              {
+                pathway_id: args.pathway_id,
+                compound_count: countRows(compoundLinks),
+                compounds: compoundLinks,
+              },
+              null,
+              2,
+            ),
           },
         ],
       };
     } catch (error) {
       throw new McpError(
         ErrorCode.InternalError,
-        `Failed to get pathway compounds: ${error instanceof Error ? error.message : 'Unknown error'}`
+        `Failed to get pathway compounds: ${error instanceof Error ? error.message : 'Unknown error'}`,
       );
     }
   }
@@ -1944,25 +2422,31 @@ class KEGGServer {
     }
 
     try {
-      const response = await this.apiClient.get(`/link/reaction/${args.pathway_id}`);
+      const response = await this.apiClient.get(
+        `/link/reaction/${args.pathway_id}`,
+      );
       const reactionLinks = this.parseKEGGList(response.data);
 
       return {
         content: [
           {
             type: 'text',
-            text: JSON.stringify({
-              pathway_id: args.pathway_id,
-              reaction_count: Object.keys(reactionLinks).length,
-              reactions: reactionLinks,
-            }, null, 2),
+            text: JSON.stringify(
+              {
+                pathway_id: args.pathway_id,
+                reaction_count: countRows(reactionLinks),
+                reactions: reactionLinks,
+              },
+              null,
+              2,
+            ),
           },
         ],
       };
     } catch (error) {
       throw new McpError(
         ErrorCode.InternalError,
-        `Failed to get pathway reactions: ${error instanceof Error ? error.message : 'Unknown error'}`
+        `Failed to get pathway reactions: ${error instanceof Error ? error.message : 'Unknown error'}`,
       );
     }
   }
@@ -1973,25 +2457,31 @@ class KEGGServer {
     }
 
     try {
-      const response = await this.apiClient.get(`/link/reaction/${args.compound_id}`);
+      const response = await this.apiClient.get(
+        `/link/reaction/${args.compound_id}`,
+      );
       const reactionLinks = this.parseKEGGList(response.data);
 
       return {
         content: [
           {
             type: 'text',
-            text: JSON.stringify({
-              compound_id: args.compound_id,
-              reaction_count: Object.keys(reactionLinks).length,
-              reactions: reactionLinks,
-            }, null, 2),
+            text: JSON.stringify(
+              {
+                compound_id: args.compound_id,
+                reaction_count: countRows(reactionLinks),
+                reactions: reactionLinks,
+              },
+              null,
+              2,
+            ),
           },
         ],
       };
     } catch (error) {
       throw new McpError(
         ErrorCode.InternalError,
-        `Failed to get compound reactions: ${error instanceof Error ? error.message : 'Unknown error'}`
+        `Failed to get compound reactions: ${error instanceof Error ? error.message : 'Unknown error'}`,
       );
     }
   }
@@ -2005,42 +2495,43 @@ class KEGGServer {
       const response = await this.apiClient.get(`/link/ko/${args.gene_id}`);
       const koLinks = this.parseKEGGList(response.data);
 
-      // If target organisms specified, filter results
       let orthologs = koLinks;
-      if (args.target_organisms && Array.isArray(args.target_organisms)) {
-        // Get genes for each KO in target organisms
-        const orthologResults: any = {};
-        for (const ko of Object.keys(koLinks)) {
-          for (const org of args.target_organisms) {
-            try {
-              const orgResponse = await this.apiClient.get(`/link/${org}/${ko}`);
-              const orgGenes = this.parseKEGGList(orgResponse.data);
-              Object.assign(orthologResults, orgGenes);
-            } catch (error) {
-              // Continue if organism doesn't have this KO
+      if (args.target_organisms?.length) {
+        orthologs = Object.create(null);
+        for (const ko of new Set(Object.values(koLinks).flat())) {
+          for (const org of new Set(args.target_organisms)) {
+            const response = await this.apiClient.get(`/link/${org}/${ko}`);
+            for (const [source, values] of Object.entries(
+              this.parseKEGGList(response.data),
+            )) {
+              for (const value of [values].flat())
+                append(orthologs, source, value);
             }
           }
         }
-        orthologs = orthologResults;
       }
 
       return {
         content: [
           {
             type: 'text',
-            text: JSON.stringify({
-              gene_id: args.gene_id,
-              target_organisms: args.target_organisms,
-              ortholog_count: Object.keys(orthologs).length,
-              orthologs: orthologs,
-            }, null, 2),
+            text: JSON.stringify(
+              {
+                gene_id: args.gene_id,
+                target_organisms: args.target_organisms,
+                ortholog_count: countRows(orthologs),
+                orthologs: orthologs,
+              },
+              null,
+              2,
+            ),
           },
         ],
       };
     } catch (error) {
       throw new McpError(
         ErrorCode.InternalError,
-        `Failed to get gene orthologs: ${error instanceof Error ? error.message : 'Unknown error'}`
+        `Failed to get gene orthologs: ${error instanceof Error ? error.message : 'Unknown error'}`,
       );
     }
   }
@@ -2074,6 +2565,14 @@ class KEGGServer {
           if (operation === 'info') {
             const entryInfo = this.parseKEGGEntry(response.data);
             results.push({ entry_id: entryId, data: entryInfo, success: true });
+          } else if (operation === 'sequence') {
+            if (!response.data?.startsWith('>'))
+              throw new Error('Missing FASTA response');
+            results.push({
+              entry_id: entryId,
+              data: response.data,
+              success: true,
+            });
           } else {
             const linkData = this.parseKEGGList(response.data);
             results.push({ entry_id: entryId, data: linkData, success: true });
@@ -2088,23 +2587,28 @@ class KEGGServer {
       }
 
       return {
+        isError: results.every((result) => !result.success),
         content: [
           {
             type: 'text',
-            text: JSON.stringify({
-              operation: operation,
-              total_entries: args.entry_ids.length,
-              successful: results.filter(r => r.success).length,
-              failed: results.filter(r => !r.success).length,
-              results: results,
-            }, null, 2),
+            text: JSON.stringify(
+              {
+                operation: operation,
+                total_entries: args.entry_ids.length,
+                successful: results.filter((r) => r.success).length,
+                failed: results.filter((r) => !r.success).length,
+                results: results,
+              },
+              null,
+              2,
+            ),
           },
         ],
       };
     } catch (error) {
       throw new McpError(
         ErrorCode.InternalError,
-        `Batch lookup failed: ${error instanceof Error ? error.message : 'Unknown error'}`
+        `Batch lookup failed: ${error instanceof Error ? error.message : 'Unknown error'}`,
       );
     }
   }
