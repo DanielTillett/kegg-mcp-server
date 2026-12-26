@@ -108,3 +108,45 @@ test('distinguishes enzyme descriptions, compound lists and unparsed fields', as
 test('rejects an invalid provider record', async () => {
   await assert.rejects(call('get_database_info', { database: 'pathway' }), /Invalid KEGG/i);
 });
+test('maps selected entries or whole databases for conversions and links', async () => {
+  assert.deepEqual(
+    await call('convert_identifiers', { source_db: 'hsa', target_db: 'uniprot' }),
+    {
+      source_db: 'hsa',
+      target_db: 'uniprot',
+      conversion_count: 1,
+      conversions: { 'hsa:1': 'up:ABC' },
+    },
+  );
+  assert.deepEqual(
+    await call('find_related_entries', {
+      source_db: 'compound',
+      target_db: 'pathway',
+      source_entries: ['C00001', 'cpd:C00002'],
+    }),
+    {
+      source_db: 'compound',
+      target_db: 'pathway',
+      link_count: 2,
+      links: { 'cpd:C00001': ['path:map1', 'path:map2'] },
+    },
+  );
+  const all = await call('find_related_entries', {
+    source_db: 'compound',
+    target_db: 'pathway',
+  });
+  assert.equal(all.link_count, 1);
+});
+test('conversions and links report empty results and outages separately', async () => {
+  for (const [name, countKey, failure] of [
+    ['convert_identifiers', 'conversion_count', /Failed to convert identifiers/],
+    ['find_related_entries', 'link_count', /Failed to find related entries/],
+  ]) {
+    const empty = await call(name, { source_db: 'hsa', target_db: 'empty' });
+    assert.equal(empty[countKey], 0);
+    await assert.rejects(
+      call(name, { source_db: 'hsa', target_db: 'down' }),
+      failure,
+    );
+  }
+});

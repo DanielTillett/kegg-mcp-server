@@ -45,6 +45,12 @@ axios.defaults.adapter = async (config) => {
     return ok('ko:K00001\tmmu:2\nko:K00001\tmmu:3\n');
   if (url === '/conv/uniprot/hsa:1')
     return ok('hsa:1\tup:ABC\nhsa:1\tup:DEF\n');
+  if (url === '/conv/uniprot/hsa') return ok('hsa:1\tup:ABC\n');
+  if (url === '/link/pathway/cpd:C00001+cpd:C00002')
+    return ok('cpd:C00001\tpath:map1\ncpd:C00001\tpath:map2\n');
+  if (url === '/link/pathway/compound') return ok('cpd:C00001\tpath:map1\n');
+  if (url === '/conv/empty/hsa' || url === '/link/empty/hsa') return ok('');
+  if (url === '/conv/down/hsa' || url === '/link/down/hsa') fail(503);
   if (url === '/get/br:br00001/json')
     return ok({ name: 'Example', children: [] });
   throw new Error('Unexpected request ' + url);

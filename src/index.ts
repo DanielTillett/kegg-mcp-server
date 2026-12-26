@@ -1700,7 +1700,14 @@ class KEGGServer {
     }
   }
 
-  private async handleConvertIdentifiers(args: any) {
+  // Shared by /conv and /link, which take the same databases and optional entries.
+  private async mapDatabaseEntries(
+    args: any,
+    operation: 'conv' | 'link',
+    entriesKey: 'identifiers' | 'source_entries',
+    failureMessage: string,
+    format: (rows: KEGGListResult) => Record<string, unknown>,
+  ) {
     if (!args.source_db || !args.target_db) {
       throw new McpError(
         ErrorCode.InvalidParams,
@@ -1709,21 +1716,17 @@ class KEGGServer {
     }
 
     try {
-      let endpoint = '';
+      const entries = args[entriesKey];
+      // Without specific entries, KEGG maps the whole source database.
+      const source =
+        entries && entries.length > 0
+          ? entries.map((id: string) => sourceId(args.source_db, id)).join('+')
+          : args.source_db;
 
-      if (args.identifiers && args.identifiers.length > 0) {
-        // Convert specific identifiers
-        const identifierList = args.identifiers
-          .map((id: string) => sourceId(args.source_db, id))
-          .join('+');
-        endpoint = `/conv/${args.target_db}/${identifierList}`;
-      } else {
-        // Get all conversions between databases
-        endpoint = `/conv/${args.target_db}/${args.source_db}`;
-      }
-
-      const response = await this.apiClient.get(endpoint);
-      const conversions = this.parseKEGGList(response.data);
+      const response = await this.apiClient.get(
+        `/${operation}/${args.target_db}/${source}`,
+      );
+      const rows = this.parseKEGGList(response.data);
 
       return {
         content: [
@@ -1733,8 +1736,7 @@ class KEGGServer {
               {
                 source_db: args.source_db,
                 target_db: args.target_db,
-                conversion_count: countRows(conversions),
-                conversions: conversions,
+                ...format(rows),
               },
               null,
               2,
@@ -1745,59 +1747,29 @@ class KEGGServer {
     } catch (error) {
       throw new McpError(
         ErrorCode.InternalError,
-        `Failed to convert identifiers: ${error instanceof Error ? error.message : 'Unknown error'}`,
+        `${failureMessage}: ${error instanceof Error ? error.message : 'Unknown error'}`,
       );
     }
   }
 
+  private async handleConvertIdentifiers(args: any) {
+    return this.mapDatabaseEntries(
+      args,
+      'conv',
+      'identifiers',
+      'Failed to convert identifiers',
+      (rows) => ({ conversion_count: countRows(rows), conversions: rows }),
+    );
+  }
+
   private async handleFindRelatedEntries(args: any) {
-    if (!args.source_db || !args.target_db) {
-      throw new McpError(
-        ErrorCode.InvalidParams,
-        'Source and target databases are required',
-      );
-    }
-
-    try {
-      let endpoint = '';
-
-      if (args.source_entries && args.source_entries.length > 0) {
-        // Find links for specific entries
-        const entryList = args.source_entries
-          .map((id: string) => sourceId(args.source_db, id))
-          .join('+');
-        endpoint = `/link/${args.target_db}/${entryList}`;
-      } else {
-        // Get all links between databases
-        endpoint = `/link/${args.target_db}/${args.source_db}`;
-      }
-
-      const response = await this.apiClient.get(endpoint);
-      const links = this.parseKEGGList(response.data);
-
-      return {
-        content: [
-          {
-            type: 'text',
-            text: JSON.stringify(
-              {
-                source_db: args.source_db,
-                target_db: args.target_db,
-                link_count: countRows(links),
-                links: links,
-              },
-              null,
-              2,
-            ),
-          },
-        ],
-      };
-    } catch (error) {
-      throw new McpError(
-        ErrorCode.InternalError,
-        `Failed to find related entries: ${error instanceof Error ? error.message : 'Unknown error'}`,
-      );
-    }
+    return this.mapDatabaseEntries(
+      args,
+      'link',
+      'source_entries',
+      'Failed to find related entries',
+      (rows) => ({ link_count: countRows(rows), links: rows }),
+    );
   }
 
   // Additional handler implementations
