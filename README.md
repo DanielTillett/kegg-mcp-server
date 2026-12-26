@@ -1,124 +1,103 @@
-![Logo](logo.png)
+# Unofficial KEGG MCP server
 
-# Unofficial KEGG MCP Server
+List databases and organisms, search entries and retrieve linked records.
 
-## Running this fork
+Check the [KEGG access conditions](https://www.kegg.jp/kegg/rest/) before sending live queries. Keep the database prefix on each identifier.
 
-Use Node.js 26 or later. Run `npm ci`, then `npm test` to build and run the offline MCP suite. Start the server with `npm start` over stdio.
+## Connect a client
 
-The [KEGG REST API](https://www.kegg.jp/kegg/rest/) is restricted to academic use by academic users. Check the access terms before making live calls. Each server process spaces calls by at least 350 ms. Coordinate usage across processes. Repeated link sources map to arrays of targets. Single targets remain strings. Use an organism-specific pathway ID for gene lookups.
+Use Node.js 26 or later. Run these commands in the repository directory.
 
-A Model Context Protocol (MCP) server that provides comprehensive access to the KEGG (Kyoto Encyclopedia of Genes and Genomes) database through its REST API.
+```sh
+npm ci
+npm test
+```
 
-**Developed by [Augmented Nature](https://augmentednature.ai)**
+Replace `/absolute/path/to` with the directory that contains your checkout. Add this entry to your client’s Model Context Protocol (MCP) configuration. The client starts the server over standard input and output.
 
-## Overview
+```json
+{
+  "mcpServers": {
+    "kegg": {
+      "command": "node",
+      "args": [
+        "/absolute/path/to/kegg-mcp-server/build/index.js"
+      ]
+    }
+  }
+}
+```
 
-This MCP server enables seamless integration with KEGG's extensive biological databases, providing tools for pathway analysis, gene research, compound investigation, and cross-database linking. It's designed for researchers in bioinformatics, systems biology, drug discovery, and related fields.
+## Try a request
 
-## Features
+Select `list_organisms` in your MCP client. Pass this JSON as the tool arguments.
 
-### Database Coverage
+```json
+{
+  "limit": 2
+}
+```
 
-- **Pathways**: KEGG pathway maps and organism-specific pathways
-- **Genes**: Gene information across 5000+ organisms
-- **Compounds**: Chemical compounds and their properties
-- **Reactions**: Biochemical reactions and enzymes
-- **Diseases**: Human diseases and associated genes
-- **Drugs**: Drug information and interactions
-- **Cross-references**: Links between KEGG and external databases
+## Use with BioClaw
 
-### Tool Categories
+Set `KEGG_MCP_SERVER_PATH` in BioClaw’s `.env` to the absolute path of this checkout. Run `npm run test:pathways` from BioClaw to check the [whole suite](https://github.com/DanielTillett/bioclaw/blob/main/docs/servers.md). Prepare the other servers in the suite first.
 
-#### Database Information & Statistics (2 tools)
+## Operation reference
 
-- `get_database_info`: Get release information and statistics
-- `list_organisms`: Get all KEGG organisms with codes and names
+The server exposes 33 tools and 33 operations.
 
-#### Pathway Analysis (3 tools)
+These tools take arguments directly. Use `tools/list` for the full schema. A dash means that the schema has no required fields.
 
-- `search_pathways`: Search pathways by keywords or names
-- `get_pathway_info`: Get detailed pathway information
-- `get_pathway_genes`: Get genes involved in specific pathways
+| Tool | Required fields |
+| --- | --- |
+| `get_database_info` | `database` |
+| `list_organisms` | — |
+| `search_pathways` | `query` |
+| `get_pathway_info` | `pathway_id` |
+| `get_pathway_genes` | `pathway_id` |
+| `search_genes` | `query` |
+| `get_gene_info` | `gene_id` |
+| `search_compounds` | `query` |
+| `get_compound_info` | `compound_id` |
+| `search_reactions` | `query` |
+| `get_reaction_info` | `reaction_id` |
+| `search_enzymes` | `query` |
+| `get_enzyme_info` | `ec_number` |
+| `search_diseases` | `query` |
+| `get_disease_info` | `disease_id` |
+| `search_drugs` | `query` |
+| `get_drug_info` | `drug_id` |
+| `get_drug_interactions` | `drug_ids` |
+| `search_modules` | `query` |
+| `get_module_info` | `module_id` |
+| `search_ko_entries` | `query` |
+| `get_ko_info` | `ko_id` |
+| `search_glycans` | `query` |
+| `get_glycan_info` | `glycan_id` |
+| `search_brite` | `query` |
+| `get_brite_info` | `brite_id` |
+| `get_pathway_compounds` | `pathway_id` |
+| `get_pathway_reactions` | `pathway_id` |
+| `get_compound_reactions` | `compound_id` |
+| `get_gene_orthologs` | `gene_id` |
+| `batch_entry_lookup` | `entry_ids` |
+| `convert_identifiers` | `source_db`, `target_db` |
+| `find_related_entries` | `source_db`, `target_db` |
 
-#### Gene Analysis (2 tools)
+## Read a resource
 
-- `search_genes`: Search genes by name, symbol, or keywords
-- `get_gene_info`: Get detailed gene information with optional sequences
+If your client supports MCP resources, call `resources/templates/list` to see the available templates. Replace the fields in braces with your values and use `resources/read` to retrieve a record.
 
-#### Compound Analysis (2 tools)
+- `kegg://pathway/{pathway_id}`
+- `kegg://gene/{org}:{gene_id}`
+- `kegg://compound/{compound_id}`
+- `kegg://search/{database}/{query}`
 
-- `search_compounds`: Search compounds by name, formula, or structure
-- `get_compound_info`: Get detailed compound information
+## Examples
 
-#### Reaction & Enzyme Analysis (4 tools)
+These examples use shorthand for MCP calls. Select the named tool and pass the fields in parentheses as arguments in your client.
 
-- `search_reactions`: Search biochemical reactions by keywords
-- `get_reaction_info`: Get detailed reaction information
-- `search_enzymes`: Search enzymes by EC number or name
-- `get_enzyme_info`: Get detailed enzyme information
-
-#### Disease & Drug Analysis (5 tools)
-
-- `search_diseases`: Search human diseases by name or keywords
-- `get_disease_info`: Get detailed disease information
-- `search_drugs`: Search drugs by name, target, or indication
-- `get_drug_info`: Get detailed drug information
-- `get_drug_interactions`: Find adverse drug-drug interactions
-
-#### Module & Orthology Analysis (4 tools)
-
-- `search_modules`: Search KEGG modules by name or function
-- `get_module_info`: Get detailed module information
-- `search_ko_entries`: Search KEGG Orthology entries
-- `get_ko_info`: Get detailed KO information
-
-#### Glycan Analysis (2 tools)
-
-- `search_glycans`: Search glycan structures by name or composition
-- `get_glycan_info`: Get detailed glycan information
-
-#### BRITE Hierarchy Analysis (2 tools)
-
-- `search_brite`: Search BRITE functional hierarchies
-- `get_brite_info`: Get detailed BRITE entry information
-
-#### Advanced Analysis Tools (4 tools)
-
-- `get_pathway_compounds`: Get all compounds in a pathway
-- `get_pathway_reactions`: Get all reactions in a pathway
-- `get_compound_reactions`: Get all reactions involving a compound
-- `get_gene_orthologs`: Find orthologous genes across organisms
-- `batch_entry_lookup`: Process multiple KEGG entries efficiently
-
-#### Cross-References & Integration (2 tools)
-
-- `convert_identifiers`: Convert between KEGG and external database IDs
-- `find_related_entries`: Find related entries across databases
-
-### Resource Templates (8 templates)
-
-- `kegg://pathway/{pathway_id}`: Pathway information
-- `kegg://gene/{org}:{gene_id}`: Gene details
-- `kegg://compound/{compound_id}`: Compound information
-- `kegg://search/{database}/{query}`: Search results
-
-## Installation
-
-1. Clone or download this server to your local machine
-2. Install dependencies:
-   ```bash
-   cd kegg-server
-   npm install
-   ```
-3. Build the server:
-   ```bash
-   npm run build
-   ```
-
-## Usage Examples
-
-### Pathway Analysis
+### Pathway analysis
 
 ```
 # Search for glycolysis pathways
@@ -164,18 +143,7 @@ convert_identifiers(source_db="hsa", target_db="ncbi-geneid")
 find_related_entries(source_db="genes", target_db="pathway", source_entries=["hsa:3630"])
 ```
 
-## API Coverage
-
-This server implements the core KEGG REST API operations:
-
-- **INFO**: Database release information
-- **LIST**: Entry lists and organism catalogs
-- **FIND**: Keyword and structure-based searching
-- **GET**: Detailed entry retrieval
-- **CONV**: Identifier conversion between databases
-- **LINK**: Cross-reference discovery
-
-## Supported Organisms
+## Supported organisms
 
 The server supports all organisms in KEGG, including:
 
@@ -186,7 +154,7 @@ The server supports all organisms in KEGG, including:
 - **Yeast** (sce): Saccharomyces cerevisiae
 - **5000+ other organisms**
 
-## Data Types
+## Data types
 
 ### Pathways
 
@@ -209,7 +177,7 @@ The server supports all organisms in KEGG, including:
 - Chemical structures
 - Molecular properties
 
-## Error Handling
+## Error handling
 
 The server includes comprehensive error handling:
 
@@ -218,59 +186,16 @@ The server includes comprehensive error handling:
 - Detailed error messages for debugging
 - Fallback mechanisms for optional data
 
-## Performance Considerations
+## Performance
 
 - **Rate Limiting**: Respectful API usage with appropriate delays
 - **Batch Processing**: Efficient handling of multiple entries
 - **Caching**: Optional caching for frequently accessed data
 - **Timeouts**: 30-second timeout for API requests
 
-## Use Cases
-
-### Research Applications
-
-- **Systems Biology**: Pathway analysis and network reconstruction
-- **Drug Discovery**: Target identification and compound screening
-- **Comparative Genomics**: Cross-species gene analysis
-- **Metabolomics**: Metabolic pathway investigation
-- **Disease Research**: Gene-disease association studies
-
-### Educational Applications
-
-- **Biochemistry Teaching**: Pathway visualization and exploration
-- **Bioinformatics Training**: Database integration exercises
-- **Molecular Biology**: Gene function and regulation studies
-
-## Contributing
-
-This server is built using the Model Context Protocol SDK. To contribute:
-
-1. Fork the repository
-2. Make your changes
-3. Test thoroughly with various KEGG queries
-4. Submit a pull request
-
 ## License
 
 MIT License - see LICENSE file for details.
-
-## Support
-
-For issues related to:
-
-- **Server functionality**: Check the error logs and validate input parameters
-- **KEGG API**: Refer to the official KEGG REST API documentation
-- **MCP Protocol**: Consult the Model Context Protocol documentation
-
-## Version History
-
-- **v1.0.0**: Initial release with comprehensive KEGG API coverage
-  - 30 tools covering all major KEGG databases
-  - 8 resource templates for dynamic data access
-  - Full support for pathways, genes, compounds, reactions, enzymes, diseases, drugs, modules, glycans, and BRITE hierarchies
-  - Advanced analysis tools for cross-database integration
-  - Batch processing capabilities
-  - Robust error handling and input validation
 
 ## Acknowledgments
 
