@@ -1,6 +1,7 @@
 import axios from 'axios';
 
 axios.defaults.adapter = async (config) => {
+  if (config.url === '/info/pathway') return { config, data: { unrelated: true } };
   const { url } = config;
   const ok = (data) => ({ config, status: 200, data, headers: {} });
   function fail(status, data) {

@@ -1317,6 +1317,8 @@ class KEGGServer {
 
     try {
       const response = await this.apiClient.get(`/info/${args.database}`);
+      if (typeof response.data !== 'string' || !response.data.trim() || /^\s*</.test(response.data))
+        throw new Error('Invalid KEGG database information');
       return {
         content: [
           {

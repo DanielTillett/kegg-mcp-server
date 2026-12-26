@@ -104,3 +104,7 @@ test('distinguishes enzyme descriptions, compound lists and unparsed fields', as
     /pattern/i,
   );
 });
+
+test('rejects an invalid provider record', async () => {
+  await assert.rejects(call('get_database_info', { database: 'pathway' }), /Invalid KEGG/i);
+});
