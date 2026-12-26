@@ -1,4 +1,6 @@
 #!/usr/bin/env node
+import { calls, callSignal } from './call-scope.js';
+import { setTimeout as delayForSlot } from 'node:timers/promises';
 import { AjvJsonSchemaValidator } from '@modelcontextprotocol/sdk/validation/ajv';
 import { Server } from '@modelcontextprotocol/sdk/server/index.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
@@ -198,12 +200,23 @@ class KEGGServer {
 
     // KEGG permits at most three calls per second, including concurrent tools.
     let slot = Promise.resolve();
-    this.apiClient.interceptors.request.use(async (config) => {
-      const ready = slot;
-      slot = ready.then(
-        () => new Promise<void>((resolve) => setTimeout(resolve, 350)),
-      );
+    let lastStart = -Infinity;
+    async function pace() {
+      const signal = callSignal();
+      const ready = slot.then(async () => {
+        signal?.throwIfAborted();
+        let remaining;
+        while ((remaining = lastStart + 350 - performance.now()) > 0)
+          await delayForSlot(Math.ceil(remaining), undefined, { signal });
+        signal?.throwIfAborted();
+        lastStart = performance.now();
+      });
+      slot = ready.catch(() => {});
       await ready;
+    }
+    this.apiClient.interceptors.request.use(async (config) => {
+      await pace();
+      config.signal = callSignal(config.signal as AbortSignal | undefined);
       return config;
     });
     this.apiClient.interceptors.response.use((response) => {
@@ -334,7 +347,7 @@ class KEGGServer {
     // Handle resource requests
     this.server.setRequestHandler(
       ReadResourceRequestSchema,
-      async (request: any) => {
+      async (request: any, extra) => calls.run(extra.signal, async () => {
         const uri = request.params.uri;
 
         // Handle pathway requests
@@ -446,7 +459,7 @@ class KEGGServer {
           ErrorCode.InvalidRequest,
           `Invalid URI format: ${uri}`,
         );
-      },
+      }),
     );
   }
 
@@ -1177,7 +1190,7 @@ class KEGGServer {
 
     this.server.setRequestHandler(
       CallToolRequestSchema,
-      async (request: any) => {
+      async (request: any, extra) => calls.run(extra.signal, async () => {
         const { name, arguments: args = {} } = request.params;
         const check = validators.get(name)?.(args);
         if (check && !check.valid)
@@ -1302,7 +1315,7 @@ class KEGGServer {
             isError: true,
           };
         }
-      },
+      }),
     );
   }
 
