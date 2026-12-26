@@ -38,6 +38,12 @@ test('keeps repeated link rows and flat-file continuation lines', async () => {
   const entry = await call('get_pathway_info', { pathway_id: 'hsa00010' });
   assert.equal(entry.gene['2'], 'second');
 });
+test('lists organism codes and names from the genome catalogue', async () => {
+  const result = await call('list_organisms', { limit: 1 });
+  assert.equal(result.total_organisms, 2);
+  assert.equal(result.returned_count, 1);
+  assert.deepEqual(result.organisms, { T01001: 'hsa\tHomo sapiens (human)' });
+});
 test('uses organism lists and KO targets in secondary lookups', async () => {
   const result = await call('search_pathways', {
     organism_code: 'hsa',

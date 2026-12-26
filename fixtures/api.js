@@ -11,6 +11,10 @@ axios.defaults.adapter = async (config) => {
     });
   }
 
+  if (url === '/list/genome')
+    return ok(
+      'T01001\thsa; Homo sapiens (human)\nT01005\tptr; Pan troglodytes (chimpanzee)\n',
+    );
   if (url === '/link/hsa/hsa00010')
     return ok('path:hsa00010\thsa:1\npath:hsa00010\thsa:2\n');
   if (url === '/list/pathway/hsa')

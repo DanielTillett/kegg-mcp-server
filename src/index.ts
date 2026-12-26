@@ -1346,8 +1346,14 @@ class KEGGServer {
     }
 
     try {
-      const response = await this.apiClient.get('/list/organism');
+      const response = await this.apiClient.get('/list/genome');
       const organisms = this.parseKEGGList(response.data);
+      // Keep the organism code and name tab-separated for existing clients.
+      for (const [id, entry] of Object.entries(organisms)) {
+        if (typeof entry !== 'string' || !/^\w+; .+/.test(entry))
+          throw new Error('Invalid KEGG organism row');
+        organisms[id] = entry.replace('; ', '\t');
+      }
       const limit = args.limit || 100;
 
       const limitedOrganisms = Object.fromEntries(
